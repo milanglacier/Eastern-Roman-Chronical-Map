@@ -1,17 +1,6 @@
 import type { EventCategory } from '../data/schema';
 
-/** Gold edge of the imperial frontier (gold leaf). */
-export const TERRITORY_BORDER = 0xd4a93c;
-
-/**
- * The empire: an imperial-purple glaze MULTIPLIED over the natural land (so
- * relief, ink and washes show through), with a purple frontier rule edged in
- * gold (chronicle/terrain.ts). Purple-gold is reserved for the empire and the
- * UI — see docs/art-direction.md.
- */
-export const TERRITORY_TINT = 0x8b5cc4;
-export const TERRITORY_TINT_STRENGTH = 0.62;
-/** How the glazed empire reads on screen — for the legend swatch. */
+/** The empire in the legend. Purple-gold is reserved for the empire and the UI: docs/art-direction.md. */
 export const TERRITORY_SWATCH = 0x6b2fa0;
 
 /** Category badge colors — must hold up against the parchment panel and map. */

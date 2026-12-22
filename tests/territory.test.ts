@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  TERRITORY_TEX_H,
-  TERRITORY_TEX_W,
-  buildLandMask,
-  clipMaskToLand,
-  multiPolygonToPixelRings,
-} from '../src/map/three/territory';
+import { TERRITORY_REACH, TERRITORY_TEX_H, TERRITORY_TEX_W, multiPolygonToPixelRings, rasterizeTerritoryData } from '../src/lib/territoryRaster';
 import { territories } from '../src/data';
 import { LON_MIN, LON_MAX, LAT_MIN, LAT_MAX } from '../src/lib/hex';
 
@@ -72,36 +66,53 @@ describe('territory rasterization (pure part)', () => {
   });
 });
 
-describe('territory land clipping (pure part)', () => {
-  it('supersamples the land predicate with an antialiased boundary', () => {
-    // Land west of 3/8 of the lon range: texel 0 fully in, texel 1 split
-    // down the middle (2 of 4 subsamples), texels 2-3 fully out.
-    const cut = LON_MIN + 0.375 * (LON_MAX - LON_MIN);
-    const mask = buildLandMask(4, 2, (lon) => lon < cut);
-    expect(Array.from(mask)).toEqual([255, 128, 0, 0, 255, 128, 0, 0]);
+describe('territory distance field', () => {
+  // A square of 20° × 10° in the middle of the map.
+  const square = (hole = false) => ({
+    type: 'MultiPolygon' as const,
+    coordinates: [
+      [
+        [[10, 45], [30, 45], [30, 35], [10, 35], [10, 45]],
+        ...(hole ? [[[16, 42], [24, 42], [24, 38], [16, 38], [16, 42]]] : []),
+      ],
+    ] as Array<Array<Array<[number, number]>>>,
+  });
+  const at = (field: Uint8Array, lon: number, lat: number, w = TERRITORY_TEX_W, h = TERRITORY_TEX_H) => {
+    const x = Math.floor(((lon - LON_MIN) / (LON_MAX - LON_MIN)) * w);
+    const y = Math.floor(((LAT_MAX - lat) / (LAT_MAX - LAT_MIN)) * h);
+    return ((field[y * w + x] - 128) / 127) * TERRITORY_REACH; // world units, 4 per degree
+  };
+
+  it('measures the distance to the frontier: + inside, − outside, 0 on it', () => {
+    const f = rasterizeTerritoryData(square());
+    expect(at(f, 20, 40)).toBeCloseTo(TERRITORY_REACH, 1);
+    expect(at(f, 0, 40)).toBeLessThan(-TERRITORY_REACH + 0.1);
+    expect(Math.abs(at(f, 10, 40))).toBeLessThan(0.2);
+    expect(at(f, 10.5, 40)).toBeCloseTo(2, 0);
+    expect(at(f, 9.5, 40)).toBeCloseTo(-2, 0);
   });
 
-  it('is all zeros for an all-sea predicate (controller then skips the clip)', () => {
-    const mask = buildLandMask(3, 2, () => false);
-    expect(mask.every((v) => v === 0)).toBe(true);
+  it('joins overlapping polygons instead of cancelling them out', () => {
+    const two = square();
+    two.coordinates.push([[[25, 45], [40, 45], [40, 35], [25, 35], [25, 45]]]);
+    const f = rasterizeTerritoryData(two);
+    expect(at(f, 27.5, 40)).toBeGreaterThan(0);
+    expect(at(f, 35, 40)).toBeGreaterThan(0);
   });
 
-  it('clips the polygon mask against land coverage', () => {
-    const mask = new Uint8Array([255, 200, 255, 0]);
-    clipMaskToLand(mask, new Uint8Array([255, 255, 0, 128]));
-    expect(Array.from(mask)).toEqual([255, 200, 0, 0]);
+  it('keeps Constantinople inside the Empire in every age but the Latin one', () => {
+    // A quarter of the size: 5 pixels a degree still tells the city's side of a frontier.
+    const [w, h] = [TERRITORY_TEX_W / 4, TERRITORY_TEX_H / 4];
+    for (const [year, geometry] of territories) {
+      const d = at(rasterizeTerritoryData(geometry, w, h), 28.95, 41.02, w, h);
+      if (year === 1204) expect(d, `year ${year}`).toBeLessThan(0);
+      else expect(d, `year ${year}`).toBeGreaterThan(0);
+    }
   });
 
-  it('keeps antialiased coast values proportional', () => {
-    const mask = new Uint8Array([255, 128]);
-    clipMaskToLand(mask, new Uint8Array([128, 128]));
-    expect(Array.from(mask)).toEqual([128, 64]);
-  });
-
-  it('leaves the mask untouched when there is no land mask', () => {
-    const mask = new Uint8Array([255, 128, 0]);
-    const out = clipMaskToLand(mask, null);
-    expect(out).toBe(mask);
-    expect(Array.from(mask)).toEqual([255, 128, 0]);
+  it('leaves holes outside', () => {
+    const f = rasterizeTerritoryData(square(true));
+    expect(at(f, 20, 40)).toBeLessThan(0);
+    expect(at(f, 12, 40)).toBeGreaterThan(0);
   });
 });

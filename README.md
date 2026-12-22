@@ -1,20 +1,23 @@
 # Eastern Roman Chronicle Map · 东罗马编年地图
 
-Eleven centuries of the **Eastern Roman Empire, AD 330–1453**, told on a map you can
+Eleven centuries of the **Eastern Roman Empire, AD 330–1453**, told in a world you can
 fly through, in English and 中文.
 
-The Mediterranean world is drawn as a living chronicle map, like an illuminated
-manuscript come to life. Mountains rise in ink, the seas are washed in watercolour,
-and the Empire's lands glow in imperial purple and gold. You are free to fly anywhere,
-from high above the curve of the earth down among the mountain passes, and to follow
-the Empire's story as its frontiers swell and shrink.
+The Mediterranean lies below you as it might have looked from the air: snow on the
+Alps, wind on the sea, forests along the northern rivers, fields in the Nile delta and
+desert beyond. Clouds drift over their own shadows. Come lower and there is always
+more to find, from ridges and gullies to single trees, walled towns and sails on the
+old sea lanes. You are free to go anywhere, from high above the curve of the earth
+down among the mountain passes, and to follow the Empire's story as its frontiers
+swell and shrink.
 
 **Live: [eastern-roman-chronical-map.vercel.app](https://eastern-roman-chronical-map.vercel.app)**
 
-| The continental view | The city view |
+| The world | Constantinople |
 |---|---|
-| ![The opening view in AD 330, under the title "Dedication of Constantinople": the whole Empire, from Britain and Hispania to Egypt and the Euphrates](docs/screenshots/continental-1-overview-330.jpg) | ![The city view of Constantinople in AD 537, set as a floor mosaic](docs/screenshots/constantinople-2-city-view-537.jpg) |
-| ![AD 1025, under the title "The Medieval Apogee": southern Italy, the Balkans to the Danube, and Anatolia to Armenia](docs/screenshots/continental-2-medieval-apogee-1025.jpg) | ![Across the Golden Horn from Sykai (Galata) to the sea walls and Hagia Sophia](docs/screenshots/constantinople-3-golden-horn-537.jpg) |
+| ![The whole Empire in AD 330, from Britain and Hispania to Egypt and the Euphrates, under the curve of the earth](docs/screenshots/world-1-empire-330.jpg) | ![Hagia Sophia and the roofs of Constantinople in AD 565, with the Golden Horn beyond](docs/screenshots/constantinople-1-hagia-sophia-565.jpg) |
+| ![The Medieval Apogee, AD 1025: the Balkans to the Danube, and Anatolia to Armenia](docs/screenshots/world-2-medieval-apogee-1025.jpg) | ![Across the Golden Horn from Sykai (Galata) in AD 565](docs/screenshots/constantinople-2-golden-horn-565.jpg) |
+| ![Low over the Dardanelles in AD 565, with Constantinople on the horizon](docs/screenshots/world-3-dardanelles-565.jpg) | ![The city by night in 1453](docs/screenshots/constantinople-3-night-1453.jpg) |
 
 ## Watch the centuries pass
 
@@ -55,15 +58,15 @@ straits and down into the capital.
 ## Constantinople
 
 From far away, Constantinople is a city like the others. Fly down to it, and you pass
-through a veil of cloud into the city itself. The peninsula, the Golden Horn, Galata
-and the Asian shore are laid out in their true shape as a floor mosaic, in the manner
-of the 6th-century Madaba map. The Theodosian walls, Hagia Sophia, the Hippodrome, the
-Great Palace, the harbours and thousands of houses stand up from the mosaic like a
-pop-up book.
+through a veil of cloud into the city itself, on its own hills between the Golden Horn
+and the Marmara, with Galata and the Asian shore across the water. Thousands of tiled
+roofs crowd around Hagia Sophia, the Hippodrome and the Great Palace. Ships ride in the
+harbours, and the land walls march across the fields in three lines behind their moat.
 
-The city lives through time as well. Walls rise and fall, and Hagia Sophia is rebuilt,
-while the view stays quietly where you left it. Climb high again, and the Empire opens
-out below you once more.
+The city lives through time as well. Walls rise and fall, Hagia Sophia is rebuilt, and
+the crowded streets of Justinian's day thin out into gardens and ruins. In 1453 it lies
+under the stars, its windows lit. Climb high again, and the Empire opens out below you
+once more.
 
 ## For developers
 

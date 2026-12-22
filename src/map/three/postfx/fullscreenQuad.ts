@@ -22,6 +22,11 @@ export class FullScreenQuad {
   set material(value: Material) {
     this.mesh.material = value;
   }
+  /** Compile the material for the current render target, without waiting for it or drawing. */
+  warm(renderer: WebGLRenderer): void {
+    void renderer.compileAsync(this.mesh, camera);
+  }
+
   render(renderer: WebGLRenderer): void {
     renderer.render(this.mesh, camera);
   }

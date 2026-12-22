@@ -1,7 +1,6 @@
 /**
- * GLSL for the post chain (see pipeline.ts for pass order).
- * All passes read linear-HDR input; only the composite tone-maps, grades
- * and encodes sRGB for the canvas.
+ * GLSL for the post chain (see pipeline.ts for the order). Every pass works in
+ * linear HDR; only the final one tone-maps, grades and encodes for the canvas.
  */
 
 export const FULLSCREEN_VERT = /* glsl */ `
@@ -12,19 +11,37 @@ void main() {
 }
 `;
 
-/** Bloom prefilter: soft-knee threshold + 2x2 box downsample. */
+/** Lay the clouds over the scene, with sun shafts where light passes them. */
+export const COMBINE_FRAG = /* glsl */ `
+uniform sampler2D tScene;
+uniform sampler2D tClouds;
+uniform float uClouds;
+varying vec2 vUv;
+void main() {
+  vec3 c = texture2D(tScene, vUv).rgb;
+  if (uClouds > 0.0) {
+    vec4 k = texture2D(tClouds, vUv);
+    c = c * k.a + k.rgb;
+  }
+  gl_FragColor = vec4(min(c, vec3(400.0)), 1.0);
+}
+`;
+
+/** Bloom prefilter: soft-knee threshold + Karis-weighted 2x2 box (no fireflies). */
 export const BLOOM_PREFILTER_FRAG = /* glsl */ `
 uniform sampler2D tColor;
 uniform vec2 uTexel;
 uniform float uThreshold;
 uniform float uKnee;
 varying vec2 vUv;
+vec4 tap(vec2 o) {
+  vec3 c = min(texture2D(tColor, vUv + uTexel * o).rgb, vec3(60.0));
+  float w = 1.0 / (1.0 + max(c.r, max(c.g, c.b)));
+  return vec4(c * w, w);
+}
 void main() {
-  vec3 c = texture2D(tColor, vUv + uTexel * vec2(-0.5, -0.5)).rgb;
-  c += texture2D(tColor, vUv + uTexel * vec2(0.5, -0.5)).rgb;
-  c += texture2D(tColor, vUv + uTexel * vec2(-0.5, 0.5)).rgb;
-  c += texture2D(tColor, vUv + uTexel * vec2(0.5, 0.5)).rgb;
-  c = min(c * 0.25, vec3(64.0));
+  vec4 s = tap(vec2(-0.5, -0.5)) + tap(vec2(0.5, -0.5)) + tap(vec2(-0.5, 0.5)) + tap(vec2(0.5, 0.5));
+  vec3 c = s.rgb / s.a;
   float br = max(c.r, max(c.g, c.b));
   float soft = clamp(br - uThreshold + uKnee, 0.0, 2.0 * uKnee);
   soft = soft * soft / (4.0 * uKnee + 1e-5);
@@ -68,23 +85,48 @@ void main() {
 }
 `;
 
-/**
- * Final composite → canvas: tilt-shift DOF from log depth, depth-crease ink lines, bloom, Khronos-neutral tone mapping
- * (keeps the hand-tuned palette's hues), era grade (saturation, contrast,
- * split tone), paper grain, warm vignette, letterbox, fade.
- */
+/** Shafts of light: the bright sky around the sun, smeared away from it. */
+export const SHAFTS_FRAG = /* glsl */ `
+uniform sampler2D tColor;
+uniform vec2 uSun;
+uniform float uStrength;
+varying vec2 vUv;
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+void main() {
+  vec2 d = (uSun - vUv) / 26.0;
+  vec2 uv = vUv + d * hash12(gl_FragCoord.xy);
+  vec3 acc = vec3(0.0);
+  float w = 1.0;
+  float sum = 0.0;
+  for (int i = 0; i < 26; i++) {
+    vec3 c = texture2D(tColor, uv).rgb;
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    acc += c / max(l, 1e-3) * clamp(l - 1.8, 0.0, 2.2) * w;
+    sum += w;
+    w *= 0.955;
+    uv += d;
+  }
+  gl_FragColor = vec4(acc / sum * uStrength * 0.5, 1.0);
+}
+`;
+
+/** Final pass → canvas: focus, bloom, shafts, film tone curve, era grade, vignette, grain. */
 export const COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D tScene;
 uniform sampler2D tDepth;
 uniform sampler2D tBloom;
+uniform sampler2D tShafts;
 uniform vec2 uTexel;
-uniform float uFar;
+uniform vec2 uNearFar;
 uniform float uFocus;
 uniform float uDof;
 uniform float uDofMaxPx;
-uniform float uInk;
-uniform vec3 uInkColor;
 uniform float uBloom;
+uniform float uShafts;
 uniform float uExposure;
 uniform float uSaturation;
 uniform float uContrast;
@@ -93,38 +135,40 @@ uniform vec3 uHighlightTint;
 uniform float uSplit;
 uniform float uGrain;
 uniform float uVignette;
-uniform float uLetterbox;
 uniform float uFade;
 uniform vec3 uFadeColor;
+uniform float uSeed;
 varying vec2 vUv;
 
 float viewZ(vec2 uv) {
-  float d = texture2D(tDepth, uv).r;
-  return pow(uFar + 1.0, d) - 1.0;
+  float ndc = texture2D(tDepth, uv).r * 2.0 - 1.0;
+  return 2.0 * uNearFar.x * uNearFar.y / (uNearFar.y + uNearFar.x - ndc * (uNearFar.y - uNearFar.x));
 }
 
-vec3 base(vec2 uv) {
-  return texture2D(tScene, uv).rgb;
+// AgX (Troy Sobotka), polynomial fit by Benjamin Wrensch: film-like highlights
+// that keep their hue instead of burning to yellow or cyan.
+vec3 agxCurve(vec3 x) {
+  vec3 x2 = x * x;
+  vec3 x4 = x2 * x2;
+  return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
 }
-
-vec3 neutralToneMap(vec3 color) {
-  const float startCompression = 0.8 - 0.04;
-  const float desaturation = 0.15;
-  float x = min(color.r, min(color.g, color.b));
-  float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
-  color -= offset;
-  float peak = max(color.r, max(color.g, color.b));
-  if (peak < startCompression) return color;
-  float d = 1.0 - startCompression;
-  float newPeak = 1.0 - d * d / (peak + d - startCompression);
-  color *= newPeak / peak;
-  float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
-  return mix(color, vec3(newPeak), g);
-}
-
-vec3 linearToSrgb(vec3 c) {
-  c = clamp(c, 0.0, 1.0);
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+vec3 agx(vec3 v) {
+  const mat3 inM = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+                        0.0784335999999992, 0.878468636469772, 0.0784336,
+                        0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+  const mat3 outM = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+                         -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+                         -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+  v = inM * max(v, vec3(1e-6));
+  v = clamp((log2(v) + 12.47393) / (4.026069 + 12.47393), 0.0, 1.0);
+  v = agxCurve(v);
+  // A richer print: deeper blacks, fuller colour.
+  float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
+  v = pow(max(v, 0.0), vec3(1.24));
+  l = dot(v, vec3(0.2126, 0.7152, 0.0722));
+  v = l + 1.34 * (v - l);
+  v = outM * v;
+  return clamp(v, 0.0, 1.0); // display-encoded (≈ 2.2)
 }
 
 float hash12(vec2 p) {
@@ -133,92 +177,53 @@ float hash12(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
-float vnoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float a = hash12(i);
-  float b = hash12(i + vec2(1.0, 0.0));
-  float c = hash12(i + vec2(0.0, 1.0));
-  float d = hash12(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-const vec2 POISSON[12] = vec2[](
-  vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
-  vec2(0.962, -0.195), vec2(0.473, -0.480), vec2(0.519, 0.767), vec2(0.185, -0.893),
-  vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598)
+const vec2 DISC[16] = vec2[](
+  vec2(0.0, 1.0), vec2(0.38, 0.92), vec2(0.71, 0.71), vec2(0.92, 0.38), vec2(1.0, 0.0), vec2(0.92, -0.38), vec2(0.71, -0.71), vec2(0.38, -0.92),
+  vec2(0.0, -0.55), vec2(-0.21, -0.5), vec2(-0.39, -0.39), vec2(-0.5, -0.21), vec2(-0.55, 0.0), vec2(-0.5, 0.21), vec2(-0.39, 0.39), vec2(-0.21, 0.5)
 );
 
 void main() {
-  vec3 col = base(vUv);
-  float dC = texture2D(tDepth, vUv).r;
+  vec3 col = texture2D(tScene, vUv).rgb;
 
   #ifdef USE_DOF
-    // Tilt-shift: blur grows with log distance from the focus depth, so a
-    // low camera gets a soft foreground + background (miniature feel) and
-    // a top-down view (all at one depth) stays sharp.
-    float w = pow(uFar + 1.0, dC) - 1.0;
-    float coc = clamp(abs(log((w + 0.01) / (uFocus + 0.01))) * uDof - 0.08, 0.0, 1.0);
-    if (coc > 0.01) {
-      vec3 acc = col;
-      float wsum = 1.0;
-      float rpx = coc * uDofMaxPx;
-      for (int i = 0; i < 12; i++) {
-        vec2 uv = vUv + POISSON[i] * rpx * uTexel;
-        acc += base(uv);
-        wsum += 1.0;
+    if (uDof > 0.0) {
+      float w = viewZ(vUv);
+      float coc = clamp(abs(log((w + 0.002) / (uFocus + 0.002))) * uDof - 0.10, 0.0, 1.0);
+      if (coc > 0.01) {
+        vec3 acc = col;
+        float r = coc * uDofMaxPx;
+        float a = hash12(gl_FragCoord.xy) * 6.283;
+        mat2 m = mat2(cos(a), sin(a), -sin(a), cos(a));
+        for (int i = 0; i < 16; i++) {
+          vec2 o = m * DISC[i];
+          acc += texture2D(tScene, vUv + o * r * uTexel).rgb;
+        }
+        col = mix(col, acc / 17.0, smoothstep(0.0, 0.25, coc));
       }
-      col = mix(col, acc / wsum, smoothstep(0.0, 0.35, coc));
     }
   #endif
 
-  // Ink: creases/silhouettes in log depth (Laplacian, so smooth slopes at
-  // grazing angles don't ink), drawn in umber.
-  float dl = texture2D(tDepth, vUv - vec2(uTexel.x, 0.0)).r;
-  float dr = texture2D(tDepth, vUv + vec2(uTexel.x, 0.0)).r;
-  float du = texture2D(tDepth, vUv - vec2(0.0, uTexel.y)).r;
-  float dd = texture2D(tDepth, vUv + vec2(0.0, uTexel.y)).r;
-  float lap = abs(dl + dr + du + dd - 4.0 * dC);
-  // Fade with distance past the focus: far ranges are sub-pixel relief and
-  // would ink into black blotches.
-  float wC = pow(uFar + 1.0, dC) - 1.0;
-  float inkFar = 1.0 - smoothstep(uFocus * 1.3, uFocus * 3.2, wC);
-  float ink = smoothstep(0.0016, 0.007, lap) * uInk * inkFar * (1.0 - step(0.9999, dC));
-  col = mix(col, col * uInkColor, ink);
-
   col += texture2D(tBloom, vUv).rgb * uBloom;
+  if (uShafts > 0.0) col += texture2D(tShafts, vUv).rgb * uShafts;
 
-  col = neutralToneMap(col * uExposure);
+  vec3 c = agx(col * uExposure);
 
-  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(vec3(luma), col, uSaturation);
-  col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
-  luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  // Split tone shifts hue only: tints are normalized to unit luminance so
-  // the grade can't darken shadows or push the whole frame orange.
+  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(luma), c, uSaturation);
+  c = clamp((c - 0.45) * uContrast + 0.45, 0.0, 1.0);
+  luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  // Split tone shifts hue only (tints normalized to unit luminance).
   vec3 sh = uShadowTint / max(dot(uShadowTint, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
   vec3 hi = uHighlightTint / max(dot(uHighlightTint, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
-  vec3 tint = mix(sh, hi, smoothstep(0.05, 0.85, luma));
-  col = mix(col, col * tint, uSplit * 0.35);
-  col = clamp(col, 0.0, 1.0);
-
-  vec3 outc = linearToSrgb(col);
-
-  // Paper: static (screen-fixed) fibre + tooth, like pigment on paper.
-  vec2 fc = gl_FragCoord.xy;
-  float paper = (hash12(fc) - 0.5) * 0.5 + (vnoise(fc / 3.0) - 0.5) * 0.9 + (vnoise(fc / 45.0) - 0.5) * 0.7;
-  outc *= 1.0 + paper * uGrain;
+  vec3 tint = mix(sh, hi, smoothstep(0.08, 0.8, luma));
+  c = mix(c, c * tint, uSplit * 0.26);
 
   vec2 q = vUv - 0.5;
-  float vig = smoothstep(0.35, 0.95, length(q * vec2(1.25, 1.0)));
-  outc = mix(outc, outc * vec3(0.62, 0.52, 0.46), vig * uVignette);
+  float vig = smoothstep(0.32, 0.98, length(q * vec2(1.18, 1.0)));
+  c *= 1.0 - vig * uVignette;
 
-  float bar = uLetterbox * 0.11;
-  float inBar = max(1.0 - smoothstep(bar - 0.002, bar, vUv.y), smoothstep(1.0 - bar, 1.0 - bar + 0.002, vUv.y));
-  outc = mix(outc, vec3(0.035, 0.03, 0.03), inBar * step(0.0001, uLetterbox));
-
-  outc = mix(outc, uFadeColor, uFade);
-  gl_FragColor = vec4(outc, 1.0);
+  c += (hash12(gl_FragCoord.xy + uSeed) - 0.5) * uGrain; // dithers gradients too
+  c = mix(clamp(c, 0.0, 1.0), uFadeColor, uFade);
+  gl_FragColor = vec4(c, 1.0);
 }
 `;

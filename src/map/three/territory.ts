@@ -1,43 +1,32 @@
 /**
- * Territory drape: each snapshot's MultiPolygon is rasterized once into an
- * RG8 texture in the shared world UV space (R = antialiased inside-mask
- * clipped to land, G = frontier glow from a distance field) and sampled by
- * the terrain shader as purple fill + gold border. The polygons are drawn
- * loosely over sea (the whole Aegean sits inside 555's Balkan ring), so the
- * mask is intersected with a heightfield land mask — the empire tints land
- * only and its frontier hugs the coastline, like the old hex renderer.
- * Snapshot changes crossfade by animating the uTerritoryMix uniform between
- * the A and B texture slots.
+ * The empire's frontier through time: one signed-distance texture per
+ * snapshot (lib/territoryRaster.ts), sampled by the ground shader. Snapshot
+ * changes crossfade between the A and B slots.
  *
- * Rasterizing costs ~40 ms a snapshot, so every snapshot is rasterized ahead
- * of time in a worker (territoryWorker.ts); a snapshot asked for before its
- * turn is rasterized on the spot.
+ * Every snapshot is rasterized ahead of time in a worker (territoryWorker.ts);
+ * one asked for before its turn is rasterized on the spot.
  */
-import { DataTexture, LinearFilter, RGFormat, UnsignedByteType } from 'three';
+import { DataTexture, LinearFilter, RedFormat, UnsignedByteType } from 'three';
 import { territories } from '../../data';
-import { TERRITORY_TEX_H, TERRITORY_TEX_W, buildLandMask, rasterizeTerritoryData } from '../../lib/territoryRaster';
-import type { HeightField } from './heightField';
-import type { TerrainUniforms } from './terrain';
-import { blankTerritoryTexture } from './terrain';
+import { TERRITORY_TEX_H, TERRITORY_TEX_W, rasterizeTerritoryData } from '../../lib/territoryRaster';
+import type { GroundUniforms } from './earth/ground';
 import type { TerritoryWorkerRequest, TerritoryWorkerResult } from './territoryWorker';
 
-export {
-  TERRITORY_TEX_H,
-  TERRITORY_TEX_W,
-  buildLandMask,
-  clipMaskToLand,
-  multiPolygonToPixelRings,
-} from '../../lib/territoryRaster';
+export const CROSSFADE_MS = 900;
 
-export const CROSSFADE_MS = 550;
-
-function territoryTexture(data: Uint8Array): DataTexture {
-  const tex = new DataTexture(data, TERRITORY_TEX_W, TERRITORY_TEX_H, RGFormat, UnsignedByteType);
+function redTexture(data: Uint8Array, w: number, h: number): DataTexture {
+  const tex = new DataTexture(data as Uint8Array<ArrayBuffer>, w, h, RedFormat, UnsignedByteType);
   tex.magFilter = LinearFilter;
   tex.minFilter = LinearFilter;
   tex.flipY = false;
+  tex.unpackAlignment = 1;
   tex.needsUpdate = true;
   return tex;
+}
+
+/** "No territory": everywhere far outside. */
+export function blankTerritoryTexture(): DataTexture {
+  return redTexture(new Uint8Array([0]), 1, 1);
 }
 
 export interface TerritoryController {
@@ -45,41 +34,23 @@ export interface TerritoryController {
   setSnapshot(year: number, animate?: boolean): void;
   /** Advance the crossfade; call once per frame with seconds elapsed. */
   update(deltaSeconds: number): void;
-  /**
-   * Rasterize every snapshot ahead of time, in a worker (or, without one,
-   * one per idle slot), so playing the timeline never waits on it.
-   */
+  /** Rasterize every snapshot ahead of time, so playing the timeline never waits. */
   prewarm(): void;
   dispose(): void;
 }
 
-export function createTerritoryController(
-  uniforms: TerrainUniforms,
-  heightField: HeightField,
-): TerritoryController {
+export function createTerritoryController(uniforms: GroundUniforms): TerritoryController {
   const cache = new Map<number, DataTexture>();
   let fading = false;
   let idleHandle: number | null = null;
   let worker: Worker | null = null;
   let disposed = false;
 
-  // Bake guarantee: land ≥ +4 m (LAND_MIN_M, river incisions floor there
-  // too), sea/carved straits < 0 — so the height sign is an exact land test.
-  let landMask: Uint8Array | null = buildLandMask(
-    TERRITORY_TEX_W,
-    TERRITORY_TEX_H,
-    (lon, lat) => heightField.heightAt(lon, lat) > 0,
-  );
-  // The flat fallback heightfield (assets missing) is all sea; clipping with
-  // it would erase every territory, so skip the clip instead.
-  if (!landMask.some((v) => v > 0)) landMask = null;
-
   const textureFor = (year: number): DataTexture => {
     let tex = cache.get(year);
     if (!tex) {
       const geometry = territories.get(year);
-      const data = geometry ? rasterizeTerritoryData(geometry, landMask) : null;
-      tex = data ? territoryTexture(data) : blankTerritoryTexture();
+      tex = geometry ? redTexture(rasterizeTerritoryData(geometry), TERRITORY_TEX_W, TERRITORY_TEX_H) : blankTerritoryTexture();
       cache.set(year, tex);
     }
     return tex;
@@ -96,9 +67,7 @@ export function createTerritoryController(
         return;
       }
       // If a fade is in flight, freeze its current blend into slot A first.
-      if (fading && uniforms.uTerritoryMix.value > 0.5) {
-        uniforms.uTerritoryA.value = uniforms.uTerritoryB.value;
-      }
+      if (fading && uniforms.uTerritoryMix.value > 0.5) uniforms.uTerritoryA.value = uniforms.uTerritoryB.value;
       uniforms.uTerritoryB.value = tex;
       uniforms.uTerritoryMix.value = 0;
       fading = true;
@@ -118,7 +87,7 @@ export function createTerritoryController(
       if (worker || idleHandle !== null) return;
       const pending = [...territories.keys()].filter((y) => !cache.has(y)).sort((a, b) => a - b);
       if (!pending.length) return;
-      if (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined') {
+      if (typeof Worker !== 'undefined') {
         try {
           worker = new Worker(new URL('./territoryWorker.ts', import.meta.url), { type: 'module' });
         } catch {
@@ -129,16 +98,17 @@ export function createTerritoryController(
         worker.onmessage = (ev: MessageEvent<TerritoryWorkerResult>) => {
           const { year, data } = ev.data;
           // Already rasterized on the spot when it was asked for early.
-          if (disposed || !data || cache.has(year)) return;
-          cache.set(year, territoryTexture(data));
+          if (disposed || cache.has(year)) return;
+          cache.set(year, redTexture(data, TERRITORY_TEX_W, TERRITORY_TEX_H));
         };
         worker.onerror = () => {
           worker?.terminate();
           worker = null;
         };
-        const post = (msg: TerritoryWorkerRequest) => worker!.postMessage(msg);
-        post({ land: landMask });
-        for (const year of pending) post({ year, geometry: territories.get(year)! });
+        for (const year of pending) {
+          const msg: TerritoryWorkerRequest = { year, geometry: territories.get(year)! };
+          worker.postMessage(msg);
+        }
         return;
       }
       // No worker: one snapshot per idle slot, in timeline order.

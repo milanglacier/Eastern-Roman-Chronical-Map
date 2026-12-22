@@ -1,5 +1,6 @@
 import snapshotsJson from './snapshots.json';
 import citiesJson from './cities.json';
+import seaLanesJson from './sea-lanes.json';
 import era1 from './events/era1.json';
 import era2 from './events/era2.json';
 import era3 from './events/era3.json';
@@ -9,6 +10,8 @@ import constantinopleJson from './cities/constantinople.json';
 import {
   SnapshotsFileSchema,
   CitiesFileSchema,
+  SeaLanesFileSchema,
+  type SeaLane,
   EventsFileSchema,
   type HistoricalEvent,
   type Snapshot,
@@ -26,6 +29,9 @@ export const snapshots: Snapshot[] = SnapshotsFileSchema.parse(snapshotsJson).so
 );
 
 export const cities: City[] = CitiesFileSchema.parse(citiesJson);
+
+/** Where ships sail on the map. */
+export const seaLanes: SeaLane[] = SeaLanesFileSchema.parse(seaLanesJson);
 
 export const events: HistoricalEvent[] = EventsFileSchema.parse([
   ...era1,
@@ -47,7 +53,7 @@ export const territories: Map<number, Territory> = new Map(
 /** Era mood keyframes, sorted by year (see src/lib/mood.ts). */
 export const moods: MoodKey[] = MoodsFileSchema.parse(moodsJson).sort((a, b) => a.year - b.year);
 
-/** City pages (magnified pop-up insets), keyed by city id. */
+/** Plans of the cities that have a view of their own, keyed by city id. */
 export const cityPlans: Map<string, CityPlan> = new Map(
   [CityPlanSchema.parse(constantinopleJson)].map((plan) => [plan.id, plan]),
 );

@@ -1,0 +1,13 @@
+{
+  "$comment": "Bake config for Constantinople's city view (scripts/build-city.mjs). bbox = [west, south, east, north] in degrees: the city proper, from the Theodosian walls to Chalcedon. outerBbox: the ground out to the horizon, inside the DEM crop. metresPerPixel sets the working grid. seaFixes / landFixes are rings (lon/lat) forced to sea or land where modern fills or cuts differ from the coast before 1453. The DEM is the z13 Terrarium mosaic beside this file.",
+  "bbox": [28.895, 40.962, 29.055, 41.07],
+  "outerBbox": [28.8, 40.95, 29.14, 41.13],
+  "metresPerPixel": 20,
+  "landThresholdM": 0.8,
+  "minIslandPx": 40,
+  "minLakePx": 400,
+  "smoothPx": 1,
+  "simplifyM": 10,
+  "seaFixes": [],
+  "landFixes": []
+}

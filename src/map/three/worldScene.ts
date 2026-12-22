@@ -1,44 +1,36 @@
 /**
- * The world view: the whole Roman East as the living chronicle map —
- * parchment, ink and watercolour over sculpted relief on a convex curved
- * earth, flown with the free-look drone camera. Flying down close to
- * Constantinople enters its city view (chronicle/city/cityView.ts), a
- * scene of its own; climbing high above it returns to the map. `scene` and
- * `rig` always name the view on screen.
+ * The world view: the Roman world as a living landscape under a real sky,
+ * flown with the free-look drone. It owns everything in the scene; the host
+ * (MapCanvas) owns the renderer, the post pipeline and the loop, and pushes
+ * era moods and years in.
  *
- * The host (MapCanvas) owns the renderer, the post pipeline and the loop,
- * and pushes era moods / years in.
+ * Flying down close to Constantinople enters its city view (city/cityView.ts),
+ * a scene of its own; climbing high above it returns to the map. `scene`,
+ * `rig` and `extras` always name the view on screen.
  */
-import { Scene, Texture, Vector3, WebGLRenderer } from 'three';
-import { cities, cityPlans, snapshots } from '../../data';
+import { Scene, Vector2, Vector3, Vector4, type IUniform, type PerspectiveCamera, type WebGLRenderer } from 'three';
+import { cities, cityPlans, seaLanes, snapshots } from '../../data';
+import { CITY_EXIT_ALTITUDE, createCityView, type CityView } from './city/cityView';
 import { YEAR_MIN } from '../../data/schema';
-import { snapshotForYear } from '../../lib/timeline';
 import type { Mood } from '../../lib/mood';
-import { reliefY } from '../../lib/relief';
-import type { HeightField } from './heightField';
-import { heightFieldToDataTexture } from './heightField';
-import { createTerritoryController } from './territory';
-import { buildSkirt } from './terrain';
-import { createOceanApron, createWater } from './water';
-import { createLighting } from './lights';
-import { createAtmosphere } from './atmosphere';
-import { createSky } from './sky';
-import { groundToLonLat, lonLatToGround } from './geo';
-import { bendY, curvatureUniforms, occludedByHorizon } from './curvature';
-import { decodeCoastField } from './coastField';
-import { createDaylightEnvironment } from './environment';
-import { buildChronicleTerrain } from './chronicle/terrain';
-import { CITY_EXIT_ALTITUDE, createCityView, type CityView } from './chronicle/city/cityView';
-import { createDroneRig, dronePathPose, lookVector, type DronePose, type DroneRig } from './droneRig';
+import { snapshotForYear } from '../../lib/timeline';
 import { createEmpireTour, createPoseFollower } from './aerialTour';
-
-export interface WorldAssets {
-  heightField: HeightField;
-  albedo: Texture | null;
-  worldMask: Texture | null;
-  waterNormal: Texture | null;
-  granulation: Texture | null;
-}
+import { bendY, curvatureUniforms, occludedByHorizon } from './curvature';
+import { createDroneRig, dronePathPose, horizonReach, lookVector, type DronePose, type DroneRig } from './droneRig';
+import type { WorldFields } from './earth/fields';
+import { createFlora } from './earth/flora';
+import { createGround } from './earth/ground';
+import { createTerrainSynth } from './earth/synth';
+import { groundToLonLat, lonLatToGround } from './geo';
+import { createCloudMap, createNoiseTexture, createWaveTexture } from './gpu/noiseTextures';
+import type { FrameExtras } from './postfx/pipeline';
+import type { QualitySettings } from './postfx/quality';
+import { createShips } from './life/ships';
+import { createTowns, townSites } from './life/towns';
+import { createAir } from './sky/atmosphere';
+import { createBillowNoise, createClouds } from './sky/clouds';
+import { createSkyDome } from './sky/dome';
+import { blankTerritoryTexture, createTerritoryController } from './territory';
 
 export interface ScreenPoint {
   x: number;
@@ -56,16 +48,20 @@ export interface WorldView {
   readonly scene: Scene;
   readonly rig: ViewRig;
   readonly mode: ViewMode;
+  /** Clouds and sun for the pipeline. */
+  readonly extras: FrameExtras;
+  /** Focus blur wanted by the view on screen. */
+  readonly dof: number;
+  /** Build the city view if it is not there yet; false when it cannot be. */
+  prepareCity(): Promise<boolean>;
   /** Swap between the map and the city view, placing the camera to continue the flight. */
   setMode(mode: ViewMode): void;
   resize(width: number, height: number): void;
   setMood(mood: Mood): void;
   setYear(year: number): void;
-  /** Per frame: animations + flights. */
+  setQuality(settings: QualitySettings): void;
+  /** Per frame: animations, flights and the GPU caches. */
   update(deltaSeconds: number, timeSeconds: number): void;
-  /** After the camera moved: shadows, fog. */
-  refreshView(): void;
-  setShadowMapSize(size: number): void;
   /** Lon/lat → CSS px in a viewport of the given size (bent + horizon-occluded). */
   project(lon: number, lat: number, width: number, height: number): ScreenPoint;
   /**
@@ -79,36 +75,38 @@ export interface WorldView {
   playJourney(): Promise<boolean>;
   /** Screenshot/debug: pin the journey camera at progress u (0..1). */
   journeyAt(u: number): void;
-  /** Screenshot/debug: set the city rise directly (0..1). */
-  setCityRise(t: number): void;
   /** Screenshot/debug: place the camera (a drone pose). */
   setView(pose: Record<string, number>): void;
-  /** Screenshot/debug: enter the city view at a named view (cityView.ts CITY_VIEWS). */
+  /** Screenshot/debug: enter the city view at a named view. */
   setCityView(name: string): boolean;
+  readonly stats: { patches: number; trees: number };
   dispose(): void;
 }
 
 const DEG = Math.PI / 180;
 /** Fallback centre of Constantinople (the peninsula). */
 const CITY_LONLAT: [number, number] = [28.955, 41.018];
-/** Seconds for the city to fold up on arrival. */
-const CITY_RISE_SECONDS = 2.6;
 /**
  * Enter the city view below this altitude when looking at the city (world
- * units), and arrive back on the map a little above it, so the switch
- * cannot flip back and forth.
+ * units); leaving it puts the map camera back well above, so the two never
+ * trade places by themselves.
  */
 export const CITY_ENTER_ALTITUDE = 1.5;
 const CITY_ENTER_REACH = 0.8;
-export const MAP_RETURN_ALTITUDE = 2.4;
-/** Seconds after a switch before the next one may be asked for. */
-const SWITCH_COOLDOWN = 1.5;
+export const MAP_RETURN_ALTITUDE = 2.6;
+/** Seconds after a switch before the next can be asked for. */
+const SWITCH_COOLDOWN = 1.2;
+/** Start building the city when the camera comes this close to it. */
+const CITY_PREPARE_ALTITUDE = 9;
 /** Length of the guided flight to Constantinople. */
-const FLIGHT_SECONDS = 12;
+const FLIGHT_SECONDS = 14;
 /** Tour follower stiffness (1/s): a gentle pick-up, then a steady follow. */
 const TOUR_OMEGA_START = 0.8;
 const TOUR_OMEGA = 2.2;
 const TOUR_PICKUP_SECONDS = 3;
+/** Cloud deck over the map (world units). */
+const CLOUD_BASE = 0.72;
+const CLOUD_TOP = 1.6;
 
 /**
  * The guided flight: high over the Aegean → dive over the Dardanelles → skim
@@ -131,101 +129,116 @@ function droneJourney(): DronePose[] {
 
 export function createWorldView(
   canvas: HTMLElement,
-  assets: WorldAssets,
+  fields: WorldFields,
   options: {
     renderer: WebGLRenderer;
-    shadowMapSize?: number;
+    quality: QualitySettings;
     onViewChange?: () => void;
-    /** Chronicle: the camera wants to enter or leave the city view; the host veils the switch and calls setMode. */
+    /** The camera wants to enter or leave the city view; the host veils the switch and calls setMode. */
     onModeRequest?: (mode: ViewMode) => void;
+    /** Compile a scene's shaders ahead of its first frame. */
+    precompile?: (scene: Scene, camera: PerspectiveCamera) => Promise<void>;
   },
 ): WorldView {
-  const { heightField } = assets;
+  const { renderer } = options;
+  let quality = options.quality;
   const scene = new Scene();
 
-  // Constantinople has a city view of its own.
-  const cityPlan = cityPlans.get('constantinople') ?? null;
+  const air = createAir({ kmPerUnit: 0.95 });
+  const waves = createWaveTexture(renderer);
+  const cloudMap = createCloudMap(renderer);
+  const billow = createBillowNoise(renderer);
+  const noise = createNoiseTexture(renderer);
+  const cloudParams = { value: new Vector4(1 / 104, 0.35, 0.6, (CLOUD_BASE + CLOUD_TOP) / 2) };
+  const cloudDrift = { value: new Vector2(0, 0) };
+  const shared: Record<string, IUniform> = {
+    ...(air.uniforms as unknown as Record<string, IUniform>),
+    uCloudMap: { value: cloudMap.texture },
+    uCloudParams: cloudParams,
+    uCloudDrift: cloudDrift,
+    uWaves: { value: waves.texture },
+    uNoise: { value: noise.texture },
+  };
+
+  const sites = townSites(cities);
+  const synth = createTerrainSynth(renderer, fields, { macroScale: quality.macroScale, tileSize: quality.tileSize, towns: sites });
+  const blank = blankTerritoryTexture();
+  const ground = createGround(synth, shared, blank);
+  scene.add(ground.mesh);
+  const life = { value: quality.life };
+  const flora = createFlora(synth, shared, life, sites);
+  scene.add(flora.mesh);
+  const towns = createTowns(cities, sites, fields, synth, shared);
+  scene.add(towns.group);
+  const ships = createShips(seaLanes, shared);
+  scene.add(ships.group);
+  const dome = createSkyDome(shared);
+  scene.add(dome.mesh);
+  const clouds = createClouds(shared, billow.texture, new Vector4(CLOUD_BASE, CLOUD_TOP, 3.1, 6.5), quality.clouds ?? { scale: 0.3, steps: 20 });
+
+  const territoryCtl = createTerritoryController(ground.territory);
+  territoryCtl.prewarm();
+  let snapYear: number | null = null;
+
   const cityAt = (() => {
     const c = cities.find((x) => x.id === 'constantinople');
     return c ? lonLatToGround(c.lonlat[0], c.lonlat[1]) : lonLatToGround(...CITY_LONLAT);
   })();
 
-  /** Terrain surface Y — mesh, markers and rig all agree. */
-  const coast = decodeCoastField(assets.worldMask);
-  const surfaceY = (meters: number, lon: number, lat: number) => reliefY(meters, coast ? coast(lon, lat) : undefined);
-  const yAtLonLat = (lon: number, lat: number) => surfaceY(heightField.heightAt(lon, lat), lon, lat);
-
-  const sky = createSky();
-  scene.add(sky.mesh);
-  const terrain = buildChronicleTerrain(
-    heightField,
-    { albedo: assets.albedo, worldMask: assets.worldMask, granulation: assets.granulation },
-    surfaceY,
-  );
-  scene.add(terrain.mesh);
-  const skirt = buildSkirt(heightField, surfaceY, 0xb9a57e);
-  scene.add(skirt.mesh);
-  const water = createWater({
-    waterNormal: assets.waterNormal,
-    heightY: heightFieldToDataTexture(heightField),
-    worldMask: assets.worldMask,
-  });
-  scene.add(water.mesh);
-  const apron = createOceanApron({ waterNormal: assets.waterNormal });
-  scene.add(apron.mesh);
-  const lighting = createLighting(options.shadowMapSize ?? 2048);
-  scene.add(lighting.group);
-  const atmosphere = createAtmosphere(scene);
-
-  const env = createDaylightEnvironment(options.renderer);
-  scene.environment = env.texture;
-  let viewDirty = true;
-  let cityView: CityView | null = null;
-  if (cityPlan) {
-    cityView = createCityView(canvas, cityPlan, {
-      environment: env.texture,
-      shadowMapSize: options.shadowMapSize ?? 2048,
-      onViewChange: () => {
-        viewDirty = true;
-        options.onViewChange?.();
-      },
-    });
-  }
+  // Constantinople has a city view of its own, built when first approached.
+  // While the map is on screen its year and mood wait here.
+  const cityPlan = cityPlans.get('constantinople') ?? null;
+  let city: CityView | null = null;
+  let cityBuilding: Promise<CityView | null> | null = null;
   let mode: ViewMode = 'world';
-  // On the map the city view is not drawn: its year and mood wait here and
-  // are handed over on entering (behind the veil), since rebuilding the city
-  // page costs tens to hundreds of ms and the timeline plays up to ~13 years a second.
-  let cityYear: number | null = null;
-  let cityMood: Mood | null = null;
-  const syncCity = () => {
-    if (!cityView) return;
-    if (cityMood) cityView.setMood(cityMood);
-    if (cityYear !== null) cityView.setYear(cityYear);
-    cityMood = null;
-    cityYear = null;
-  };
+  let disposed = false;
+  let mood: Mood | null = null;
+  let year = YEAR_MIN;
+  let size = { width: 1, height: 1 };
   let sinceSwitch = SWITCH_COOLDOWN;
   let switchAsked = false;
-  /** The city page, folding up as the city view is entered. */
-  const riser = cityView?.page ?? null;
-  let riseClock: { from: number; to: number; t: number; seconds: number } | null = null;
-  const startRise = (delay = 0) => {
-    if (!riser) return;
-    riseClock = { from: riser.rise, to: 1, t: -delay, seconds: CITY_RISE_SECONDS };
+  const prepareCity = (): Promise<CityView | null> => {
+    if (!cityPlan) return Promise.resolve(null);
+    cityBuilding ??= createCityView(
+      canvas,
+      renderer,
+      cityPlan,
+      { waves: waves.texture, cloudMap: cloudMap.texture, billow: billow.texture, noise: noise.texture },
+      { quality, onViewChange: () => options.onViewChange?.() },
+    ).then(
+      async (view) => {
+        if (!disposed) await view.prepare(year);
+        if (disposed) {
+          view.dispose();
+          return null;
+        }
+        view.resize(size.width, size.height);
+        if (mood) view.setMood(mood);
+        view.setYear(year);
+        await options.precompile?.(view.scene, view.rig.camera);
+        if (disposed) {
+          view.dispose();
+          return null;
+        }
+        city = view;
+        view.resize(size.width, size.height);
+        return view;
+      },
+      (err: unknown) => {
+        console.warn('city view unavailable:', err);
+        return null;
+      },
+    );
+    return cityBuilding;
   };
-
-  const territoryCtl = createTerritoryController(terrain.uniforms, heightField);
-  territoryCtl.prewarm();
-  let snapYear: number | null = null;
 
   const groundY = (x: number, z: number) => {
     const { lon, lat } = groundToLonLat(x, z);
-    return Math.max(0, yAtLonLat(lon, lat));
+    return fields.yAt(lon, lat);
   };
-  const onRigChange = () => {
-    viewDirty = true;
-    options.onViewChange?.();
-  };
+  let viewportHeight = 900;
+  const onRigChange = () => options.onViewChange?.();
+
   // Aerial tour state: `tourWanted` follows playback; `tour` is what the camera does now.
   const empireTour = createEmpireTour();
   const follower = createPoseFollower();
@@ -238,7 +251,6 @@ export function createWorldView(
     tourClock = 0;
     follower.reset(drone.drone);
   };
-
   const drone = createDroneRig(canvas, onRigChange, {
     groundY,
     // The user takes the camera: the tour yields until playback is restarted.
@@ -246,7 +258,6 @@ export function createWorldView(
       tour = 'off';
     },
   });
-  const activeRig = (): DroneRig => (mode === 'city' && cityView ? cityView.rig : drone);
   // Open on the whole Empire, where the tour begins.
   drone.setDrone(empireTour.poseAt(YEAR_MIN));
 
@@ -268,44 +279,35 @@ export function createWorldView(
     }
   }
 
-  const probe = new Vector3();
-  const viewSpace = new Vector3();
-
-  function refreshView(): void {
-    const pose = drone.pose;
-    // Shadows/fog are fitted around what the camera looks at.
-    const look = drone.camera.getWorldDirection(new Vector3());
-    const reach = Math.min(drone.distance, drone.altitude * 6 + 4);
-    const tx = pose.x + look.x * reach;
-    const tz = pose.z + look.z * reach;
-    const target = { x: tx, y: groundY(tx, tz), z: tz };
-    lighting.updateShadowFrustum(
-      drone.camera,
-      target,
-      {
-        cx: curvatureUniforms.uCurveCenter.value.x,
-        cz: curvatureUniforms.uCurveCenter.value.y,
-        radius: curvatureUniforms.uCurveRadius.value,
-      },
-      drone.distance,
+  function applyTowns(year: number): void {
+    ground.setTowns(
+      cities
+        .filter((c) => year >= c.from && year <= c.to)
+        .map((c) => {
+          const g = lonLatToGround(c.lonlat[0], c.lonlat[1]);
+          return { x: g.x, z: g.z, radius: c.rank === 1 ? 0.34 : 0.2, light: c.id === 'constantinople' ? 1.5 : c.rank === 1 ? 0.9 : 0.6 };
+        }),
     );
-    // Haze scales with altitude for the free-look camera.
-    atmosphere.update(Math.max(6, drone.altitude * 3.2 + 4), Math.max(0.15, pose.pitch), curvatureUniforms.uCurveRadius.value);
   }
 
+  const probe = new Vector3();
+  const viewSpace = new Vector3();
+  const extras: FrameExtras = { clouds, sunDir: air.uniforms.uSunDir.value, shafts: 0.6 };
+
   /** Ask to enter the city when flying low toward it, or to leave when climbing out. */
-  function checkSwitch(deltaSeconds: number): void {
+  function considerSwitch(deltaSeconds: number): void {
     sinceSwitch += deltaSeconds;
-    if (!cityView || switchAsked || sinceSwitch < SWITCH_COOLDOWN) return;
+    if (mode === 'world' && drone.altitude < CITY_PREPARE_ALTITUDE && Math.hypot(drone.drone.x - cityAt.x, drone.drone.z - cityAt.z) < 14) void prepareCity();
+    if (switchAsked || sinceSwitch < SWITCH_COOLDOWN) return;
     if (mode === 'world') {
-      if (drone.flying || drone.altitude > CITY_ENTER_ALTITUDE) return;
+      if (!city || drone.flying || drone.altitude > CITY_ENTER_ALTITUDE) return;
       const d = drone.drone;
       const [lx, , lz] = lookVector(d.yaw, d.pitch);
-      const reach = Math.min(drone.distance, drone.altitude * 8 + 2);
+      const reach = Math.min(drone.distance, drone.altitude * 8 + 0.5);
       const lookAt = Math.hypot(d.x + lx * reach - cityAt.x, d.z + lz * reach - cityAt.z);
       const above = Math.hypot(d.x - cityAt.x, d.z - cityAt.z);
       if (lookAt > CITY_ENTER_REACH && above > CITY_ENTER_REACH * 0.6) return;
-    } else if (cityView.rig.flying || cityView.altitude < CITY_EXIT_ALTITUDE) {
+    } else if (!city || city.rig.flying || city.altitude < CITY_EXIT_ALTITUDE) {
       return;
     }
     switchAsked = true;
@@ -314,121 +316,121 @@ export function createWorldView(
 
   const view: WorldView = {
     get scene() {
-      return mode === 'city' && cityView ? cityView.scene : scene;
+      return mode === 'city' && city ? city.scene : scene;
     },
     get rig() {
-      return activeRig();
+      return mode === 'city' && city ? city.rig : drone;
     },
     get mode() {
       return mode;
     },
+    get extras() {
+      return mode === 'city' && city ? city.extras : extras;
+    },
+    get dof() {
+      return 0;
+    },
+    get stats() {
+      return { patches: ground.patches, trees: flora.blocks * 256 };
+    },
+    prepareCity: async () => (await prepareCity()) !== null,
     setMode(next) {
       switchAsked = false;
-      if (next === mode || !cityView) return;
       sinceSwitch = 0;
+      if (next === mode || !city) return;
       if (next === 'city') {
         // Continue the dive: look at the same place, from the city's height.
         const d = drone.drone;
         const [lx, , lz] = lookVector(d.yaw, d.pitch);
-        const reach = Math.min(drone.distance, drone.altitude * 8 + 2);
+        const reach = Math.min(drone.distance, drone.altitude * 8 + 0.5);
         const tx = d.x + lx * reach;
         const tz = d.z + lz * reach;
         // Looking elsewhere (entered by clicking the marker): arrive over the city's heart.
         const near = Math.hypot(tx - cityAt.x, tz - cityAt.z) < 1.2;
-        syncCity();
-        cityView.arrive(near ? groundToLonLat(tx, tz) : null, d.yaw, d.pitch);
-        drone.enabled = false;
-        cityView.rig.enabled = true;
+        if (mood) city.setMood(mood);
+        city.setYear(year);
         mode = 'city';
+        drone.enabled = false;
+        city.rig.enabled = true;
+        city.arrive(near ? groundToLonLat(tx, tz) : null, d.yaw, d.pitch);
         tour = 'off';
-        // The city unfolds like a pop-up page as you arrive.
-        cityView.page.setRise(0);
-        startRise(0.15);
       } else {
         // Climb back out over the city on the map, keeping the heading.
-        const dep = cityView.departure();
-        const t = lonLatToGround(dep.lon, dep.lat);
-        const down = Math.min(1.2, Math.max(0.35, -dep.pitch));
+        const dep = city.departure();
+        const g = lonLatToGround(dep.lon, dep.lat);
+        const down = Math.min(1.2, Math.max(0.42, -dep.pitch));
         const back = MAP_RETURN_ALTITUDE / Math.tan(down);
-        drone.setDrone({
-          x: t.x - Math.sin(dep.yaw) * back,
-          y: MAP_RETURN_ALTITUDE,
-          z: t.z + Math.cos(dep.yaw) * back,
-          yaw: dep.yaw,
-          pitch: -down,
-        });
-        cityView.rig.enabled = false;
+        city.rig.enabled = false;
         drone.enabled = true;
         mode = 'world';
+        drone.setDrone({ x: g.x - Math.sin(dep.yaw) * back, y: MAP_RETURN_ALTITUDE, z: g.z + Math.cos(dep.yaw) * back, yaw: dep.yaw, pitch: -down });
+        clouds.reset();
         if (tourWanted) startTour();
       }
-      viewDirty = true;
       options.onViewChange?.();
     },
     resize(width, height) {
+      size = { width, height };
+      viewportHeight = height * renderer.getPixelRatio();
+      city?.resize(width, height);
       drone.resize(width, height);
-      cityView?.rig.resize(width, height);
     },
-    setMood(mood) {
-      sky.setMood(mood);
-      lighting.setMood(mood);
-      atmosphere.setMood(mood);
-      water.setMood(mood);
-      apron.setMood(mood);
-      if (mode === 'city') cityView?.setMood(mood);
-      else cityMood = mood;
-      terrain.uniforms.uNight.value = mood.night;
+    setMood(next) {
+      mood = next;
+      if (mode === 'city') city?.setMood(next);
+      air.setMood(next);
+      dome.setClouds(next.clouds);
+      synth.setSun(air.uniforms.uSunDir.value);
+      cloudParams.value.y = 0.24 + next.clouds * 0.3;
+      cloudParams.value.z = 0.5 + 0.2 * next.clouds;
+      extras.shafts = (0.35 + 0.5 * next.bloom) * (1 - next.night * 0.7);
     },
-    setYear(year) {
+    setYear(next_) {
+      year = next_;
       tourYear = year;
-      if (mode === 'city') cityView?.setYear(year);
-      else cityYear = year;
+      if (mode === 'city') city?.setYear(year);
+      towns.setYear(year);
+      ships.setYear(year);
       const next = snapshotForYear(snapshots, year).year;
       if (next === snapYear) return;
       const animate = snapYear !== null;
       snapYear = next;
       territoryCtl.setSnapshot(next, animate);
+      applyTowns(year);
+    },
+    setQuality(next) {
+      quality = next;
+      life.value = next.life;
+      city?.setQuality(next);
+      if (next.clouds) clouds.setQuality(next.clouds);
     },
     update(deltaSeconds, timeSeconds) {
-      if (riser && riseClock) {
-        riseClock.t += deltaSeconds;
-        const k = Math.min(1, Math.max(0, riseClock.t / riseClock.seconds));
-        riser.setRise(riseClock.from + (riseClock.to - riseClock.from) * k);
-        if (k >= 1) riseClock = null;
-      }
-      checkSwitch(deltaSeconds);
-      if (mode === 'city' && cityView) {
-        cityView.update(deltaSeconds, timeSeconds);
-        if (viewDirty) {
-          viewDirty = false;
-          cityView.refreshView();
-        }
+      considerSwitch(deltaSeconds);
+      if (mode === 'city' && city) {
+        city.update(deltaSeconds, timeSeconds);
         return;
       }
       drone.update(deltaSeconds);
       updateTour(deltaSeconds);
-      terrain.uniforms.uTime.value = timeSeconds;
-      water.setTime(timeSeconds);
-      apron.setTime(timeSeconds);
       territoryCtl.update(deltaSeconds);
-      sky.update(drone.camera.position, drone.camera.far, timeSeconds);
-      if (viewDirty) {
-        viewDirty = false;
-        refreshView();
-      }
-    },
-    refreshView() {
-      if (mode === 'city' && cityView) cityView.refreshView();
-      else refreshView();
-    },
-    setShadowMapSize(size) {
-      lighting.setShadowMapSize(size);
-      cityView?.setShadowMapSize(size);
+      air.uniforms.uTime.value = timeSeconds;
+      cloudDrift.value.set(timeSeconds * 0.035, timeSeconds * 0.012);
+      const alt = drone.altitude;
+      // The air stays clear over what the camera frames, near or far.
+      air.setView(drone.drone.y, alt * 8.5 + 56, 0.3, 1.1 / (1 + alt * 0.5));
+      air.update(renderer);
+      synth.update({ ...drone.drone, altitude: alt });
+      const reach = horizonReach(drone.drone.y, curvatureUniforms.uCurveRadius.value);
+      ground.update(drone.camera, reach, viewportHeight);
+      flora.update(drone.camera, alt, groundY);
+      towns.update(drone.camera, deltaSeconds);
+      ships.update(drone.camera, alt, timeSeconds, deltaSeconds);
+      dome.update(drone.camera, Math.min(1, Math.max(0, (alt - 7) / 55)));
     },
     project(lon, lat, width, height) {
-      if (mode === 'city' && cityView) return cityView.project(lon, lat, width, height);
+      if (mode === 'city' && city) return city.project(lon, lat, width, height);
       const g = lonLatToGround(lon, lat);
-      const y = bendY(g.x, yAtLonLat(lon, lat), g.z);
+      const y = bendY(g.x, fields.yAt(lon, lat), g.z);
       const cam = drone.camera;
       viewSpace.set(g.x, y, g.z).applyMatrix4(cam.matrixWorldInverse);
       if (viewSpace.z > -cam.near) return { x: 0, y: 0, visible: false };
@@ -452,41 +454,43 @@ export function createWorldView(
       }
     },
     playJourney() {
-      // From wherever the camera is, join the flight over the Aegean; it ends
-      // low over the Marmara, close enough to enter the city.
-      view.setMode('world');
       tour = 'off';
       return drone.playDronePath([drone.drone, ...droneJourney()], FLIGHT_SECONDS);
     },
     journeyAt(u) {
-      view.setMode('world');
       drone.setDrone(dronePathPose(droneJourney(), Math.min(1, Math.max(0, u))));
     },
-    setCityRise(t) {
-      riseClock = null;
-      riser?.setRise(t);
-    },
     setView(p) {
-      activeRig().setDrone(p as Partial<DronePose>);
+      if (mode === 'city' && city) {
+        city.setDrone(p as Partial<DronePose>);
+        return;
+      }
+      drone.setDrone(p as Partial<DronePose>);
+      clouds.reset();
     },
     setCityView(name) {
-      if (!cityView) return false;
-      view.setMode('city');
-      riseClock = null;
-      cityView.page.setRise(1);
-      return cityView.setView(name);
+      if (!city) return false;
+      if (mode !== 'city') this.setMode('city');
+      return city.setView(name);
     },
     dispose() {
+      disposed = true;
+      city?.dispose();
       drone.dispose();
       territoryCtl.dispose();
-      terrain.dispose();
-      skirt.dispose();
-      water.dispose();
-      apron.dispose();
-      lighting.dispose();
-      sky.dispose();
-      cityView?.dispose();
-      env.dispose();
+      ground.dispose();
+      flora.dispose();
+      towns.dispose();
+      ships.dispose();
+      dome.dispose();
+      clouds.dispose();
+      synth.dispose();
+      air.dispose();
+      waves.dispose();
+      cloudMap.dispose();
+      billow.dispose();
+      noise.dispose();
+      blank.dispose();
     },
   };
   return view;

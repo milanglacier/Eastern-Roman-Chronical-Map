@@ -2,27 +2,34 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cwd } from 'node:process';
-import sharp from 'sharp';
+import { inflateSync } from 'node:zlib';
 import { cityPlans } from '../src/data';
 import type { CityPlan } from '../src/data/schema';
 import { createCityFrame } from '../src/lib/cityFrame';
 import { resolveCity, sampleKeyframes, stageAt } from '../src/lib/cityTimeline';
 import { isolines, simplifyPolyline } from '../src/lib/isolines';
-import { offset, resample, sliceBetween } from '../src/lib/polyline';
+import { CityGroundMetaSchema, decodeCityPlanes } from '../src/map/three/city/terrain';
+import { coastPath, resample } from '../src/map/three/city/walls';
 
 const plan = cityPlans.get('constantinople') as CityPlan;
-const plateDir = join(cwd(), 'public', 'city', 'constantinople');
+const groundDir = join(cwd(), 'public', 'city', 'constantinople');
 
 let isLand: (lon: number, lat: number) => boolean;
 
-beforeAll(async () => {
-  const { data, info } = await sharp(join(plateDir, 'land.png')).raw().toBuffer({ resolveWithObject: true });
-  const plate = JSON.parse(readFileSync(join(plateDir, 'plate.json'), 'utf8'));
-  const [west, south, east, north] = plate.outerBbox as number[];
+let heights: { up: Int16Array; width: number; height: number };
+
+beforeAll(() => {
+  const meta = CityGroundMetaSchema.parse(JSON.parse(readFileSync(join(groundDir, 'ground.json'), 'utf8')));
+  const { width, height } = meta;
+  const planes = new Uint8Array(inflateSync(readFileSync(join(groundDir, 'ground.bin'))));
+  expect(planes.length).toBe(width * height * 2);
+  const { up, toShore } = decodeCityPlanes(meta, planes);
+  heights = { up, width, height };
+  const [west, south, east, north] = meta.outerBbox;
   isLand = (lon, lat) => {
-    const x = Math.round(((lon - west) / (east - west)) * info.width - 0.5);
-    const y = Math.round(((north - lat) / (north - south)) * info.height - 0.5);
-    return data[(y * info.width + x) * info.channels + 3] > 127;
+    const x = Math.round(((lon - west) / (east - west)) * width - 0.5);
+    const y = Math.round(((north - lat) / (north - south)) * height - 0.5);
+    return toShore[y * width + x] > 0;
   };
 });
 
@@ -41,16 +48,31 @@ describe('Constantinople city plan', () => {
     expect(text).not.toMatch(/byzan|拜占庭/i);
   });
 
-  it('matches the bbox of the plate bake', () => {
-    const bake = JSON.parse(readFileSync(join(cwd(), 'scripts', 'assets', 'city', 'constantinople-plate.json'), 'utf8'));
-    const plate = JSON.parse(readFileSync(join(plateDir, 'plate.json'), 'utf8'));
+  it('matches the bbox of the ground bake', () => {
+    const bake = JSON.parse(readFileSync(join(cwd(), 'scripts', 'assets', 'city', 'constantinople.json'), 'utf8'));
+    const ground = JSON.parse(readFileSync(join(groundDir, 'ground.json'), 'utf8'));
     expect(plan.page.bbox).toEqual(bake.bbox);
-    expect(plate.bbox).toEqual(bake.bbox);
-    expect(plate.outerBbox).toEqual(bake.outerBbox);
+    expect(ground.bbox).toEqual(bake.bbox);
+    expect(ground.outerBbox).toEqual(bake.outerBbox);
     // The outer ground contains the plan.
     const [w, s, e, n] = bake.bbox;
     const [ow, os, oe, on] = bake.outerBbox;
     expect(ow <= w && os <= s && oe >= e && on >= n).toBe(true);
+  });
+
+  it('has hills without spikes or steps', () => {
+    const { up, width, height } = heights;
+    let steepest = 0;
+    let top = 0;
+    for (let y = 1; y < height; y++) {
+      for (let x = 1; x < width; x++) {
+        const i = y * width + x;
+        steepest = Math.max(steepest, Math.abs(up[i] - up[i - 1]), Math.abs(up[i] - up[i - width]));
+        top = Math.max(top, up[i]);
+      }
+    }
+    expect(steepest / 4).toBeLessThan(20); // metres from one 20 m pixel to the next
+    expect(top / 4).toBeGreaterThan(100);
   });
 
   it('orders the stages of every structure, starting at its first year', () => {
@@ -176,23 +198,21 @@ describe('isolines', () => {
   });
 });
 
-describe('polyline helpers', () => {
-  it('resamples at an even spacing and keeps the ends', () => {
-    const pts = resample([[0, 0], [10, 0]], 3);
-    expect(pts).toHaveLength(5);
-    expect(pts[0]).toEqual([0, 0]);
-    expect(pts[4]).toEqual([10, 0]);
-    expect(pts[1][0]).toBeCloseTo(2.5);
+describe('city walls', () => {
+  it('resamples at an even spacing across corners and keeps the end', () => {
+    const pts = resample([{ x: 0, z: 0 }, { x: 10, z: 0 }, { x: 10, z: 10 }], 3);
+    expect(pts[0]).toEqual({ x: 0, z: 0 });
+    expect(pts[pts.length - 1]).toEqual({ x: 10, z: 10 });
+    expect(pts[4]).toEqual({ x: 10, z: 2 }); // 12 along the line
   });
 
-  it('offsets to the left of travel (north when heading east on a y-down page)', () => {
-    const out = offset([[0, 0], [1, 0], [2, 0]], 0.5);
-    for (const [, y] of out) expect(y).toBeCloseTo(-0.5);
-  });
-
-  it('slices the nearest line between two points in travel order', () => {
-    const line: Array<[number, number]> = [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]];
-    expect(sliceBetween([line], [3.1, 0.1], [0.9, 0], 0.5)).toEqual([[3, 0], [2, 0], [1, 0]]);
-    expect(sliceBetween([line], [3, 5], [1, 0], 0.5)).toBeNull();
+  it('follows the shore between two points, set back inland, in travel order', () => {
+    // A straight shore with the land to the south (+z).
+    const shore = Array.from({ length: 11 }, (_, i) => ({ x: i, z: 0 }));
+    const line = coastPath([shore], { x: 8.1, z: 0.3 }, { x: 2, z: -0.2 }, 0.5, (_x, z) => z > 0);
+    expect(line).toHaveLength(7);
+    expect(line[0].x).toBeCloseTo(8);
+    expect(line[6].x).toBeCloseTo(2);
+    for (const p of line) expect(p.z).toBeCloseTo(0.5);
   });
 });

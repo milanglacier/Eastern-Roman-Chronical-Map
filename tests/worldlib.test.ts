@@ -1,58 +1,41 @@
 import { describe, expect, it } from 'vitest';
-import {
-  HEIGHT_OFFSET,
-  HEIGHT_SCALE,
-  SEA_LEVEL_VALUE,
-  bytesToHeight,
-  bytesToMeters,
-  heightToBytes,
-  metersToBytes,
-  metersToUint16,
-  uint16ToMeters,
-} from '../src/lib/heightEncoding';
+import { compandMeters, decodeResiduals, encodeResiduals, expandMeters } from '../src/lib/heightCodec';
 import { distanceTransform, signedDistanceField } from '../src/lib/distanceField';
 import { hashStringSeed, mulberry32 } from '../src/lib/prng';
-import {
-  SEA_EXAGGERATION,
-  LAND_EXAGGERATION_MIN,
-  LAND_EXAGGERATION_MAX,
-  LAND_RAMP_END_M,
-  exaggerationAt,
-  shapedMeters,
-} from '../src/lib/heightShaping';
 
-describe('heightEncoding', () => {
-  it('encodes sea level at the documented value', () => {
-    expect(metersToUint16(0)).toBe(SEA_LEVEL_VALUE);
-    expect(uint16ToMeters(SEA_LEVEL_VALUE)).toBe(0);
-  });
-
-  it('round-trips meters within quantization error', () => {
-    for (const m of [-6000, -430.5, -12, -0.2, 0, 2, 117.3, 1998.75, 5642]) {
-      const v = metersToUint16(m);
-      expect(Math.abs(uint16ToMeters(v) - m)).toBeLessThanOrEqual(HEIGHT_SCALE / 2);
+describe('height codec', () => {
+  it('keeps sea level exact and the sign of every height (straits stay under water)', () => {
+    expect(compandMeters(0)).toBe(0);
+    for (const m of [1, 4, 30, 900]) {
+      expect(expandMeters(compandMeters(m))).toBeGreaterThan(0);
+      expect(expandMeters(compandMeters(-m))).toBeLessThan(0);
     }
   });
 
-  it('clamps out-of-range heights instead of wrapping', () => {
-    expect(metersToUint16(HEIGHT_OFFSET - 1000)).toBe(0);
-    expect(metersToUint16(100000)).toBe(65535);
+  it('is within a metre in the lowlands and within 0.2% on the peaks', () => {
+    for (const m of [2, 17, 117.3, 480]) expect(Math.abs(expandMeters(compandMeters(m)) - m)).toBeLessThan(1);
+    for (const m of [1998.75, 3400, 5642]) expect(Math.abs(expandMeters(compandMeters(m)) / m - 1)).toBeLessThan(0.002);
   });
 
-  it('round-trips every uint16 through the byte split exactly', () => {
-    for (const v of [0, 1, 255, 256, 32767, 32768, 54321, 65535]) {
-      const [hi, lo] = heightToBytes(v);
-      expect(hi).toBeGreaterThanOrEqual(0);
-      expect(hi).toBeLessThanOrEqual(255);
-      expect(lo).toBeGreaterThanOrEqual(0);
-      expect(lo).toBeLessThanOrEqual(255);
-      expect(bytesToHeight(hi, lo)).toBe(v);
-    }
+  it('round-trips rolling ground exactly through one byte per pixel', () => {
+    const w = 64;
+    const h = 40;
+    const q = Int16Array.from({ length: w * h }, (_, i) => Math.round(220 * Math.sin((i % w) / 9) * Math.cos(Math.floor(i / w) / 7)));
+    expect(Array.from(decodeResiduals(encodeResiduals(q, w, h), w, h))).toEqual(Array.from(q));
   });
 
-  it('round-trips meters through bytes', () => {
-    const [hi, lo] = metersToBytes(-4321.25);
-    expect(bytesToMeters(hi, lo)).toBeCloseTo(-4321.25, 6);
+  it('is exact from the first pixel when told where to start', () => {
+    const q = new Int16Array(24).fill(740);
+    expect(Array.from(decodeResiduals(encodeResiduals(q, 6, 4, 740), 6, 4, 740))).toEqual(Array.from(q));
+  });
+
+  it('recovers within a few pixels of a cliff too steep for a byte', () => {
+    const w = 32;
+    const h = 8;
+    const q = Int16Array.from({ length: w * h }, (_, i) => (i % w < 16 ? 0 : 900));
+    const back = decodeResiduals(encodeResiduals(q, w, h), w, h);
+    expect(back[(h - 1) * w + 8]).toBe(0);
+    expect(back[(h - 1) * w + w - 1]).toBe(900);
   });
 });
 
@@ -83,34 +66,6 @@ describe('distanceField', () => {
     // Boundary straddles cells 2|3: both should be within half a pixel of zero.
     expect(Math.abs(sdf[3])).toBeLessThanOrEqual(0.5);
     expect(Math.abs(sdf[2])).toBeLessThanOrEqual(0.5);
-  });
-});
-
-describe('heightShaping', () => {
-  it('keeps the base factor below sea level (bathymetry / depth tint unchanged)', () => {
-    expect(exaggerationAt(0)).toBe(SEA_EXAGGERATION);
-    expect(exaggerationAt(-3000)).toBe(SEA_EXAGGERATION);
-  });
-
-  it('ramps land from the min to the max factor', () => {
-    expect(exaggerationAt(1)).toBeCloseTo(LAND_EXAGGERATION_MIN, 2);
-    expect(exaggerationAt(LAND_RAMP_END_M)).toBe(LAND_EXAGGERATION_MAX);
-    expect(exaggerationAt(5000)).toBe(LAND_EXAGGERATION_MAX);
-  });
-
-  it('shapedMeters is strictly monotonic (height ordering preserved)', () => {
-    let prev = shapedMeters(-6000);
-    for (let m = -5990; m <= 5000; m += 10) {
-      const cur = shapedMeters(m);
-      expect(cur).toBeGreaterThan(prev);
-      prev = cur;
-    }
-  });
-
-  it('preserves the sign of heights (straits stay under water)', () => {
-    expect(shapedMeters(-25)).toBeLessThan(0);
-    expect(shapedMeters(4)).toBeGreaterThan(0);
-    expect(shapedMeters(0)).toBe(0);
   });
 });
 

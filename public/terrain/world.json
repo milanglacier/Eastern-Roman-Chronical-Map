@@ -1,0 +1,21 @@
+{
+  "width": 5760,
+  "height": 2800,
+  "climate": {
+    "width": 1440,
+    "height": 700
+  },
+  "bbox": {
+    "lonMin": -12,
+    "lonMax": 60,
+    "latMin": 24,
+    "latMax": 59
+  },
+  "pixelsPerDegree": 80,
+  "encoding": {
+    "height": "src/lib/heightCodec.ts: predictor residuals of the companded metres",
+    "coast": "surface.R: 128 = shore, 8 per px, + = land",
+    "river": "surface.G: 200 = bank; 12 per px outside, 40 per px in the water",
+    "drainage": "surface.B: log2 catchment, 0..1"
+  }
+}

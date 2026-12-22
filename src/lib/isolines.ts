@@ -1,7 +1,7 @@
 /**
  * Iso-lines on a regular grid (marching squares) and polyline
- * simplification (Douglas-Peucker). Used by the city-page bake
- * (scripts/build-city-plate.mjs) for coasts and contours.
+ * simplification (Douglas-Peucker). Used by the city bake
+ * (scripts/build-city.mjs) for coasts.
  *
  * Grid values are sampled at integer points (x, y), row-major, `w` × `h`.
  * Output points are in the same grid coordinates.

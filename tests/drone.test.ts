@@ -5,6 +5,7 @@ import {
   clampDronePitch,
   dronePathPose,
   droneCurveRadius,
+  horizonReach,
   lookVector,
 } from '../src/map/three/droneRig';
 
@@ -33,7 +34,13 @@ describe('free-look drone camera', () => {
   it('bends the world tighter when flying low (a near horizon) and flatter when high', () => {
     expect(droneCurveRadius(1)).toBeLessThan(droneCurveRadius(30));
     expect(droneCurveRadius(0)).toBeGreaterThanOrEqual(150);
-    expect(droneCurveRadius(500)).toBe(900);
+    expect(droneCurveRadius(500)).toBe(520);
+  });
+
+  it('sees to its horizon, and to peaks standing beyond it', () => {
+    expect(horizonReach(2, 150, 0)).toBeCloseTo(Math.sqrt(600), 9);
+    expect(horizonReach(2, 150)).toBeGreaterThan(horizonReach(2, 150, 0));
+    expect(horizonReach(20, 300)).toBeGreaterThan(horizonReach(2, 150));
   });
 
   it('flies guided paths through the waypoints with continuous motion', () => {
@@ -58,7 +65,7 @@ describe('free-look drone camera', () => {
 describe('switching between the map and the city view', () => {
   it('arrives on either side clear of the threshold that would switch back', async () => {
     const { CITY_ENTER_ALTITUDE, MAP_RETURN_ALTITUDE } = await import('../src/map/three/worldScene');
-    const { CITY_ARRIVAL_ALTITUDE, CITY_EXIT_ALTITUDE } = await import('../src/map/three/chronicle/city/cityView');
+    const { CITY_ARRIVAL_ALTITUDE, CITY_EXIT_ALTITUDE } = await import('../src/map/three/city/cityView');
     expect(MAP_RETURN_ALTITUDE).toBeGreaterThan(CITY_ENTER_ALTITUDE * 1.3);
     expect(CITY_ARRIVAL_ALTITUDE).toBeLessThan(CITY_EXIT_ALTITUDE * 0.7);
   });

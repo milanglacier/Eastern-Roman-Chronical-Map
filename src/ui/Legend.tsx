@@ -3,16 +3,16 @@ import { useT, useLang, categoryNames } from '../i18n';
 import { EVENT_CATEGORIES } from '../data/schema';
 import { CategoryIcon } from './CategoryIcon';
 import { CATEGORY_COLORS, TERRITORY_SWATCH } from '../map/colors';
-import { LEGEND_TERRAIN } from '../map/three/palette';
 
 const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
 
+/** As each terrain looks from above at noon in the rendered world. */
 const TERRAIN_ITEMS = [
-  { key: 'terrainSea', color: LEGEND_TERRAIN.sea },
-  { key: 'terrainGrass', color: LEGEND_TERRAIN.grass },
-  { key: 'terrainDesert', color: LEGEND_TERRAIN.desert },
-  { key: 'terrainMountain', color: LEGEND_TERRAIN.mountain },
-  { key: 'terrainSnow', color: LEGEND_TERRAIN.snow },
+  { key: 'terrainSea', color: 0x14508a },
+  { key: 'terrainGrass', color: 0x6f7f34 },
+  { key: 'terrainDesert', color: 0xe9cf9f },
+  { key: 'terrainMountain', color: 0xb08b68 },
+  { key: 'terrainSnow', color: 0xf4efe4 },
 ] as const;
 
 export function Legend() {

@@ -1,46 +1,29 @@
 /**
- * Sculpted relief for the chronicle map: the land stands a thin inked
- * coast edge (COAST_SLAB) above the sea plane, with relief exaggerated
- * beyond the map shaping and peaks a little sharpened, so the mountains
- * read grandly from a low drone camera.
+ * The shape of the land: metres above the sea → world units. True scale would
+ * be flat as paper (a 4,000 m peak is 0.14 units on a 288-unit map), so
+ * heights are exaggerated: a little on the plains, more on high ground, so
+ * ranges stand up from a low camera without tilting every coastal plain.
  *
- * One function feeds the mesh, marker projection and camera collision, so
- * everything sits on the same surface. The sea floor is left as in the
- * map shaping (the opaque sea hides it).
+ * One function feeds the GPU relief, the markers and the drone's clearance.
  */
-import { shapedMeters } from './heightShaping';
-
 const METERS_PER_WORLD_UNIT = 111320 / 4;
-/** Height of the coastal edge above the sea plane (world units). */
-export const COAST_SLAB = 0.03;
-/** Extra vertical exaggeration on top of heightShaping. */
-const RELIEF_BOOST = 2.6;
+const LOW = 5.2;
+const HIGH = 6.6;
+const RAMP_M = 1300;
 
-const smoothstep = (e0: number, e1: number, v: number) => {
-  const t = Math.min(1, Math.max(0, (v - e0) / (e1 - e0)));
-  return t * t * (3 - 2 * t);
-};
-
-/** Sculpted relief above the coast edge for a land elevation (≥ 0 m). */
-function landRelief(meters: number): number {
-  const base = (shapedMeters(Math.max(0, meters)) / METERS_PER_WORLD_UNIT) * RELIEF_BOOST;
-  // Peaks climb a little faster than the foothills.
-  return base * (1 + 0.25 * Math.min(1, base / 3));
+/** World-unit height of a land elevation (≤ 0 m → 0, the sea plane). */
+export function reliefY(meters: number): number {
+  if (meters <= 0) return 0;
+  const t = meters / (meters + RAMP_M);
+  return (meters * (LOW + (HIGH - LOW) * t)) / METERS_PER_WORLD_UNIT;
 }
 
-/**
- * Terrain surface Y (world units) for a raw elevation in meters.
- *
- * `coastPx` (signed heightmap px from the coast, + = land; the baked
- * worldmask.R distance field) makes the coast edge a smooth function of
- * position: without it, the land/sea switch happens per mesh vertex on
- * the height sign and every coast becomes a pixel staircase.
- */
-export function reliefY(meters: number, coastPx?: number): number {
-  const seabed = Math.min(shapedMeters(Math.min(0, meters)) / METERS_PER_WORLD_UNIT, -0.004);
-  if (coastPx === undefined) {
-    return meters <= 0 ? shapedMeters(meters) / METERS_PER_WORLD_UNIT : COAST_SLAB + landRelief(meters);
-  }
-  const land = smoothstep(-0.6, 1.6, coastPx);
-  return land * (COAST_SLAB + landRelief(meters)) + (1 - land) * seabed;
+/** Inverse of `reliefY` (metres of a world-unit height on land). */
+export function reliefMeters(y: number): number {
+  if (y <= 0) return 0;
+  // m (L + (H − L) m / (m + R)) = y U  →  H m² + (L R − y U) m − y U R = 0
+  const s = y * METERS_PER_WORLD_UNIT;
+  const b = LOW * RAMP_M - s;
+  return (-b + Math.sqrt(b * b + 4 * HIGH * s * RAMP_M)) / (2 * HIGH);
 }
+export const RELIEF_CONSTANTS = { LOW, HIGH, RAMP_M, METERS_PER_WORLD_UNIT };

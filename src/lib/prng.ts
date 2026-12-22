@@ -1,6 +1,6 @@
 /**
  * Shared deterministic PRNG helpers. Used by the offline world-texture bake
- * (scripts/build-world-textures.mjs) and anywhere runtime code needs stable,
+ * (scripts/build-world.mjs) and anywhere runtime code needs stable,
  * seedable noise. Determinism here is what keeps the bake idempotent.
  */
 
