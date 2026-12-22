@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { LinearSRGBColorSpace, NoToneMapping, WebGLRenderer } from 'three';
+import { NoColorSpace, NoToneMapping, PCFShadowMap, SRGBColorSpace, Texture, TextureLoader, WebGLRenderer } from 'three';
 import { moods } from '../data';
 import { sampleMood, type Mood } from '../lib/mood';
 import { useAppStore } from '../state/store';
-import { loadWorldFields } from './three/earth/fields';
+import { loadHeightField } from './three/heightField';
 import { createWorldView, type ViewMode } from './three/worldScene';
 import {
   ENTER_CITY_EVENT,
@@ -23,11 +23,16 @@ import {
 } from './three/postfx/quality';
 import { createPerfMonitor, perfModeFromUrl, type PerfMonitor } from './three/perf';
 
-/** The graphics card behind a context (empty when the browser hides it). */
-function gpuName(renderer: WebGLRenderer): string {
-  const gl = renderer.getContext();
-  const info = gl.getExtension('WEBGL_debug_renderer_info');
-  return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? '');
+async function loadWorldTexture(url: string, srgb: boolean): Promise<Texture | null> {
+  try {
+    const tex = await new TextureLoader().loadAsync(url);
+    tex.flipY = false; // all world textures: image row 0 = north = V 0
+    tex.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
+    return tex;
+  } catch {
+    console.warn(`texture unavailable: ${url}`);
+    return null;
+  }
 }
 
 /**
@@ -45,31 +50,43 @@ export function MapCanvas() {
     let cleanup: (() => void) | null = null;
 
     (async () => {
-      const fields = await loadWorldFields();
+      const [heightField, albedo, worldMask, waterNormal, granulation] = await Promise.all([
+        loadHeightField(),
+        loadWorldTexture('terrain/albedo.jpg', true),
+        loadWorldTexture('terrain/worldmask.png', false),
+        loadWorldTexture('terrain/waternormal.png', false),
+        loadWorldTexture('terrain/granulation.png', false),
+      ]);
+      const textures = [albedo, worldMask, waterNormal, granulation];
       if (disposed) {
-        fields.dispose();
+        for (const t of textures) t?.dispose();
         return;
       }
 
       let renderer: WebGLRenderer;
       try {
+        // Log depth: true-scale heights are tiny next to the 288-unit world,
+        // so linear depth would z-fight the water plane against coastal land.
         // No canvas MSAA: the pipeline renders into its own MSAA target.
-        renderer = new WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+        renderer = new WebGLRenderer({ antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
       } catch (err) {
         console.warn('WebGL unavailable, map disabled:', err);
-        fields.dispose();
         return;
       }
-      const tierInfo = initialTier(gpuName(renderer));
+      const tierInfo = initialTier();
       let tier: QualityTier = tierInfo.tier;
       const pixelRatioFor = (t: QualityTier) => Math.min(window.devicePixelRatio || 1, QUALITY_PRESETS[t].maxPixelRatio);
       renderer.setPixelRatio(pixelRatioFor(tier));
-      renderer.outputColorSpace = LinearSRGBColorSpace; // the composite pass encodes
-      renderer.toneMapping = NoToneMapping;
-      renderer.info.autoReset = false;
+      renderer.outputColorSpace = SRGBColorSpace;
+      renderer.toneMapping = NoToneMapping; // the composite pass tone-maps
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = PCFShadowMap;
+      if (albedo) albedo.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      if (granulation) granulation.anisotropy = renderer.capabilities.getMaxAnisotropy();
       host.appendChild(renderer.domElement);
 
       const pipeline = createPipeline(renderer, QUALITY_PRESETS[tier]);
+      Object.assign(pipeline.params, { ink: 0.4, grain: 0.06, vignette: 0.55 });
       const bumpView = useAppStore.getState().bumpView;
 
       // The switch between the map and a city view passes through a veil of
@@ -94,9 +111,8 @@ export function MapCanvas() {
             ],
             { duration: reduce ? 120 : 480, easing: 'cubic-bezier(0.5, 0, 0.9, 0.6)', fill: 'forwards' },
           ).finished;
-          if (inward) await world.prepareCity();
           world.setMode(next);
-          useAppStore.getState().setCityView(world.mode === 'city' ? 'constantinople' : null);
+          useAppStore.getState().setCityView(inward ? 'constantinople' : null);
           await veil.animate(
             [
               { opacity: 1, transform: `scale(${s1})` },
@@ -111,12 +127,11 @@ export function MapCanvas() {
 
       const world = createWorldView(
         renderer.domElement,
-        fields,
+        { heightField, albedo, worldMask, waterNormal, granulation },
         {
           renderer,
-          quality: QUALITY_PRESETS[tier],
+          shadowMapSize: QUALITY_PRESETS[tier].shadowMapSize,
           onModeRequest: (next) => void switchTo(next),
-          precompile: pipeline.precompile,
         },
       );
 
@@ -131,8 +146,6 @@ export function MapCanvas() {
         world.setYear(year);
       };
       applyYear(moodYear);
-      // Towns, trees and ships are first drawn when the camera comes down to them.
-      void pipeline.precompile(world.scene, world.rig.camera);
       // Playing the timeline flies the aerial tour over the map (not with
       // reduced motion; the city view never tours).
       const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -176,7 +189,7 @@ export function MapCanvas() {
         tier = next;
         renderer.setPixelRatio(pixelRatioFor(next));
         pipeline.setQuality(QUALITY_PRESETS[next]);
-        world.setQuality(QUALITY_PRESETS[next]);
+        world.setShadowMapSize(QUALITY_PRESETS[next].shadowMapSize);
         resize();
       };
       const probe = createFrameProbe();
@@ -196,8 +209,7 @@ export function MapCanvas() {
                 year: () => useAppStore.getState().year,
                 setYear: (y) => useAppStore.getState().setYear(y),
                 pause: () => useAppStore.getState().pause(),
-                enterCity: async (name) => {
-                  await world.prepareCity();
+                enterCity: (name) => {
                   if (world.setCityView(name)) useAppStore.getState().setCityView('constantinople');
                 },
                 leaveCity: () => {
@@ -220,18 +232,17 @@ export function MapCanvas() {
         const cpuStart = performance.now();
         world.update(delta, t);
         const cam = world.rig.camera;
-        const canvas = renderer.domElement; // a resized view moves the markers too
-        const camKey = `${cam.position.x.toFixed(4)},${cam.position.y.toFixed(4)},${cam.position.z.toFixed(4)},${cam.quaternion.w.toFixed(5)},${cam.quaternion.y.toFixed(5)},${canvas.width}x${canvas.height}`;
+        const camKey = `${cam.position.x.toFixed(4)},${cam.position.y.toFixed(4)},${cam.position.z.toFixed(4)},${cam.quaternion.w.toFixed(5)},${cam.quaternion.y.toFixed(5)}`;
         if (camKey !== lastCam) {
           lastCam = camKey;
           setCameraHeading(world.rig.pose.heading);
           bumpView();
         }
+        // Tilt-shift focus on what the camera looks at.
         pipeline.params.focus = world.rig.distance;
-        pipeline.params.dof = world.dof;
-        renderer.info.reset();
+        pipeline.params.dof = 0.3;
         perf?.gpuBegin();
-        pipeline.render(world.scene, cam, world.extras);
+        pipeline.render(world.scene, cam);
         perf?.gpuEnd();
         perf?.frame(frameMs, performance.now() - cpuStart);
         frames++;
@@ -266,13 +277,13 @@ export function MapCanvas() {
           setYear: (y: number) => useAppStore.getState().setYear(y),
           setDrone: (p: Record<string, number>) => world.setView(p),
           journeyAt: (u: number) => world.journeyAt(u),
-          cityView: async (name: string) => {
-            await world.prepareCity();
+          cityView: (name: string) => {
             const ok = world.setCityView(name);
             if (ok) useAppStore.getState().setCityView('constantinople');
             return ok;
           },
           mode: () => world.mode,
+          cityRise: (t: number) => world.setCityRise(t),
           playJourney: () => world.playJourney(),
           freezeTime: (t: number | null) => {
             frozenTime = t;
@@ -294,7 +305,7 @@ export function MapCanvas() {
         perf?.dispose();
         world.dispose();
         pipeline.dispose();
-        fields.dispose();
+        for (const tex of textures) tex?.dispose();
         renderer.dispose();
       };
     })();

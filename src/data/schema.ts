@@ -65,10 +65,6 @@ export const TerritorySchema = z.object({
 
 export type Territory = z.infer<typeof TerritorySchema>;
 
-/** Monuments that stand out of a town in the landscape. */
-export const TOWN_LANDMARKS = ['pharos', 'colosseum', 'temple', 'rotunda', 'theatre', 'citadel'] as const;
-export type TownLandmark = (typeof TOWN_LANDMARKS)[number];
-
 export const CitySchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
   name: LocalizedTextSchema,
@@ -78,25 +74,11 @@ export const CitySchema = z.object({
   to: z.number().int().min(YEAR_MIN).max(YEAR_MAX),
   /** 1 = capital/great city (bigger icon), 2 = regular. */
   rank: z.union([z.literal(1), z.literal(2)]),
-  /** Year the town itself was built, when it is younger than the map (else it was always there). */
-  founded: z.number().int().min(YEAR_MIN).max(YEAR_MAX).optional(),
-  landmark: z.enum(TOWN_LANDMARKS).optional(),
 });
 
 export type City = z.infer<typeof CitySchema>;
 
 export const CitiesFileSchema = z.array(CitySchema);
-
-/** A lane sailed by Roman ships while the ports at its ends were held. */
-export const SeaLaneSchema = z.object({
-  id: z.string().regex(/^[a-z0-9-]+$/),
-  from: z.number().int().min(YEAR_MIN).max(YEAR_MAX),
-  to: z.number().int().min(YEAR_MIN).max(YEAR_MAX),
-  ships: z.number().int().min(1).max(12),
-  path: z.array(LonLatSchema).min(2),
-});
-export type SeaLane = z.infer<typeof SeaLaneSchema>;
-export const SeaLanesFileSchema = z.array(SeaLaneSchema);
 
 /* ------------------------------------------------------------------ */
 /* Era mood keyframes (lighting, sky, haze, colour grade)              */
@@ -157,7 +139,7 @@ export type MoodKey = z.infer<typeof MoodKeySchema>;
 export const MoodsFileSchema = z.array(MoodKeySchema).min(2);
 
 /* ------------------------------------------------------------------ */
-/* City plans (cities with a view of their own, e.g. Constantinople)    */
+/* City pages (a magnified pop-up city inset, e.g. Constantinople)      */
 
 const YearSchema = z.number().int().min(YEAR_MIN).max(YEAR_MAX);
 

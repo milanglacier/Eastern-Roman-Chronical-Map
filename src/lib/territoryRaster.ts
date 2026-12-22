@@ -1,20 +1,18 @@
 /**
  * Territory rasterization, free of three.js and the DOM so it runs on the
  * main thread and in the territory worker (map/three/territoryWorker.ts)
- * alike: a snapshot's MultiPolygon → a signed distance field to the frontier
- * in the shared world UV space. A distance field stays sharp at any zoom, so
- * the ground shader draws the frontier as a hairline from orbit and from the
- * air alike, and clips it to the land itself.
+ * alike: a snapshot's MultiPolygon → RG8 pixels in the shared world UV space
+ * (R = antialiased inside-mask clipped to land, G = frontier glow from a
+ * distance field).
  */
 import type { Territory as TerritoryGeometry } from '../data/schema';
 import { distanceTransform } from './distanceField';
 import { LON_MIN, LON_MAX, LAT_MIN, LAT_MAX } from './hex';
 
-export const TERRITORY_TEX_W = 1440; // 5 px per world unit, 20 per degree
-export const TERRITORY_TEX_H = 700;
-/** Distance (world units) at which the field saturates: 128 ± 127. */
-export const TERRITORY_REACH = 4;
-const PX_PER_UNIT = TERRITORY_TEX_W / ((LON_MAX - LON_MIN) * 4);
+export const TERRITORY_TEX_W = 1024;
+export const TERRITORY_TEX_H = 498; // same 288:140 aspect as the world rect
+/** Frontier glow half-width in territory-texture px (~1.7 world units). */
+const GLOW_PX = 6;
 
 /**
  * MultiPolygon (lon/lat) → pixel rings in territory-texture space (row 0 =
@@ -39,51 +37,88 @@ export function multiPolygonToPixelRings(
   return rings;
 }
 
-/** Even-odd coverage of pixel centres, by scanline. */
-export function fillRings(rings: number[][][], width: number, height: number): Uint8Array {
+/**
+ * Land coverage in territory-texture space: 2×2 supersamples of the land
+ * predicate per texel, averaged so the coast edge stays antialiased after
+ * the clip. Pure — unit-testable in jsdom.
+ */
+export function buildLandMask(
+  width: number,
+  height: number,
+  isLand: (lon: number, lat: number) => boolean,
+): Uint8Array {
   const mask = new Uint8Array(width * height);
-  const xs: number[] = [];
+  const offsets = [0.25, 0.75];
   for (let y = 0; y < height; y++) {
-    const cy = y + 0.5;
-    xs.length = 0;
-    for (const ring of rings) {
-      for (let i = 0; i < ring.length; i++) {
-        const [ax, ay] = ring[i];
-        const [bx, by] = ring[(i + 1) % ring.length];
-        if (cy < ay === cy < by) continue;
-        xs.push(ax + ((cy - ay) / (by - ay)) * (bx - ax));
+    for (let x = 0; x < width; x++) {
+      let hits = 0;
+      for (const oy of offsets) {
+        const lat = LAT_MAX - ((y + oy) / height) * (LAT_MAX - LAT_MIN);
+        for (const ox of offsets) {
+          const lon = LON_MIN + ((x + ox) / width) * (LON_MAX - LON_MIN);
+          if (isLand(lon, lat)) hits++;
+        }
       }
-    }
-    xs.sort((a, b) => a - b);
-    for (let k = 0; k + 1 < xs.length; k += 2) {
-      const x0 = Math.max(0, Math.ceil(xs[k] - 0.5));
-      const x1 = Math.min(width - 1, Math.floor(xs[k + 1] - 0.5));
-      for (let x = x0; x <= x1; x++) mask[y * width + x] ^= 1;
+      mask[y * width + x] = Math.round((hits * 255) / 4);
     }
   }
   return mask;
 }
 
-/** Rasterize a snapshot into R8 signed distances (128 = frontier, + = inside). */
-export function rasterizeTerritoryData(
-  geometry: TerritoryGeometry,
-  width = TERRITORY_TEX_W,
-  height = TERRITORY_TEX_H,
-): Uint8Array {
-  // Polygons may overlap (Europe and Asia do, across the straits): the empire is
-  // their union, and holes count within their own polygon only.
-  const mask = new Uint8Array(width * height);
-  for (const polygon of geometry.coordinates) {
-    const part = fillRings(multiPolygonToPixelRings({ type: 'MultiPolygon', coordinates: [polygon] }, width, height), width, height);
-    for (let i = 0; i < mask.length; i++) mask[i] |= part[i];
+/** Intersect a polygon coverage mask with the land mask (null = no clip). */
+export function clipMaskToLand(mask: Uint8Array, land: Uint8Array | null): Uint8Array {
+  if (!land) return mask;
+  for (let i = 0; i < mask.length; i++) {
+    mask[i] = Math.round((mask[i] * land[i]) / 255);
   }
-  const inside = distanceTransform(width, height, (i) => mask[i] === 0);
-  const outside = distanceTransform(width, height, (i) => mask[i] === 1);
-  const data = new Uint8Array(width * height);
-  const unitsPerPx = TERRITORY_TEX_W / width / PX_PER_UNIT;
-  for (let i = 0; i < data.length; i++) {
-    const px = mask[i] ? inside[i] - 0.5 : 0.5 - outside[i];
-    data[i] = Math.max(0, Math.min(255, Math.round(128 + ((px * unitsPerPx) / TERRITORY_REACH) * 127)));
+  return mask;
+}
+
+type Canvas2D = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
+
+/** A 2D canvas: OffscreenCanvas where there is one (always in a worker), else a DOM canvas. */
+function canvas2d(w: number, h: number): Canvas2D | null {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    return new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true });
+  }
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  return canvas.getContext('2d', { willReadFrequently: true });
+}
+
+/** Rasterize a snapshot's territory into RG8 pixels (null without a 2D canvas). */
+export function rasterizeTerritoryData(geometry: TerritoryGeometry, land: Uint8Array | null): Uint8Array | null {
+  const w = TERRITORY_TEX_W;
+  const h = TERRITORY_TEX_H;
+  const ctx = canvas2d(w, h);
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  for (const ring of multiPolygonToPixelRings(geometry)) {
+    ring.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.closePath();
+  }
+  ctx.fill('evenodd');
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+
+  // Antialiased inside mask from the canvas alpha channel, clipped to land
+  // BEFORE the distance fields so the frontier glow traces coastlines too.
+  const mask = new Uint8Array(w * h);
+  for (let i = 0; i < mask.length; i++) mask[i] = rgba[i * 4 + 3];
+  clipMaskToLand(mask, land);
+
+  // Frontier glow: falloff of the distance to the mask boundary (both sides).
+  const inside = distanceTransform(w, h, (i) => mask[i] > 127);
+  const outside = distanceTransform(w, h, (i) => mask[i] <= 127);
+  const data = new Uint8Array(w * h * 2);
+  for (let i = 0; i < mask.length; i++) {
+    const d = Math.max(inside[i], outside[i]) - 0.5; // px to the frontier
+    const glow = Math.max(0, 1 - d / GLOW_PX);
+    data[i * 2] = mask[i];
+    data[i * 2 + 1] = Math.round(glow * glow * 255); // quadratic falloff
   }
   return data;
 }

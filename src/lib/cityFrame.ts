@@ -1,7 +1,7 @@
 /**
  * The city page's map frame. A city page is a magnified inset lying on the
  * world map: its plan keeps true proportions (local equirectangular metres,
- * the same projection as the ground bake in scripts/build-city.mjs)
+ * the same projection as the plate bake in scripts/build-city-plate.mjs)
  * and is scaled `magnification` times larger than the world map around it.
  *
  * Page coordinates are world units relative to the page centre: +x east,

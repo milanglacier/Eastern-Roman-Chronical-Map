@@ -14,22 +14,21 @@ is the **Eastern Roman Empire (东罗马帝国)**, or simply **Rome / the Empire
 ## Project Shape
 
 - Vite + React + TypeScript static site. Three.js renders the world in `src/map/three/`
-  as a **living 3D world**: land, sea, sky, clouds, trees and towns drawn by code from a
-  few baked fields, bent over a curved horizon, flown with a free-look drone camera and
-  lit by the era moods, with Constantinople as a detailed city scene of its own. No
-  photographs or image assets; ask before adding any external dataset. React renders the UI
+  as a **living chronicle map**: a real-DEM heightmap sculpted and bent
+  over a curved horizon, drawn in parchment, ink and watercolour, flown with a free-look
+  drone camera, with pop-up city illustrations and era moods. React renders the UI
   (timeline, event panel, header) and the DOM marker overlays (events, cities); zustand
   is the shared store. Look and rules: `docs/art-direction.md`; pipeline:
   `docs/terrain-3d-spec.md`.
 - Colour rule: the scene uses natural colours; imperial purple-gold is only for the UI,
-  the empire's frontier and emblems.
+  the empire's territory/frontier and emblems.
 - All historical content (events, territory snapshots, cities) lives in JSON assets under
   `src/data/` validated by zod schemas in `src/data/schema.ts` — never hardcode content
   in components.
 - Bilingual: every user-facing string is `{en, zh}` in data, or in the i18n dictionary
   (`src/i18n/`) for UI chrome.
 - `public/terrain/*` is baked — edit `scripts/assets/terrain-config.json` (straits,
-  rivers, climate regions) or `scripts/build-world.mjs` and rerun
+  rivers, biome regions) or `scripts/build-world-textures.mjs` and rerun
   `npm run world:build` instead of editing outputs by hand. The bake is deterministic
   and fully offline (DEM mosaic is committed); see `docs/terrain-3d-spec.md`.
 
@@ -47,10 +46,10 @@ positions, marker styles, or which button does what. Technical documentation bel
 - `npm run dev` — dev server
 - `npm test` — vitest (data validation + unit + component tests)
 - `npm run build` — static build
-- `npm run world:build` — rebake the world fields (height/surface/climate) and the city
-  ground
-- `npm run city:build` — rebake only the city ground (`public/city/<id>/`) from
-  `scripts/assets/city/<id>.json` and the committed z13 DEM crop
+- `npm run world:build` — rebake the world textures (heightmap/albedo/worldmask/granulation)
+  and the city pages
+- `npm run city:build` — rebake only the city pages (`public/city/<id>/`) from
+  `scripts/assets/city/<id>-plate.json` and the committed z13 DEM crop
 - `npm run world:fetch-dem` — re-download the DEM mosaic (only if bbox/zoom changes)
 - `npm run perf` — the in-page benchmark (`?perf=bench`) in Chrome, printed as a table;
   `?perf` on any URL shows the performance overlay. Plan and status:

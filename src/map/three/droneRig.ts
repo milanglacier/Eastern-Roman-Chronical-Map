@@ -57,12 +57,7 @@ export function lookVector(yaw: number, pitch: number): [number, number, number]
 
 /** Planet radius for the horizon: tight when low (a close horizon), flat when high. */
 export function droneCurveRadius(altitude: number): number {
-  return Math.min(520, Math.max(150, 128 + altitude * 9));
-}
-
-/** How far the ground can be seen from an altitude, with room for peaks past the horizon. */
-export function horizonReach(altitude: number, radius: number, peaks = 2.2): number {
-  return Math.sqrt(2 * radius * Math.max(0.01, altitude)) + Math.sqrt(2 * radius * peaks);
+  return Math.min(900, Math.max(150, 120 + altitude * 14));
 }
 
 /** Uniform Catmull-Rom through drone waypoints, eased in and out. */
@@ -122,24 +117,17 @@ export function createDroneRig(
     /** Ceiling (default DRONE_MAX_Y) and clearance above the ground (default DRONE_MIN_CLEAR). */
     maxY?: number;
     minClear?: number;
-    /** Radius of the bent world at an altitude (default droneCurveRadius). */
-    curveRadius?: (altitude: number) => number;
-    /** Tallest thing that can show over the horizon. */
-    peaks?: number;
     /** Keyboard speed is (altitude + speedFloor) units per second, roughly. */
     speedFloor?: number;
-    /** Start disabled. A disabled rig keeps its pose but leaves the shared bend of the world to the active one. */
-    idle?: boolean;
   },
 ): DroneRig {
   const bounds = options.bounds ?? { minX: -30, maxX: GROUND_W + 30, minZ: -30, maxZ: GROUND_H + 30 };
   const maxY = options.maxY ?? DRONE_MAX_Y;
   const minClear = options.minClear ?? DRONE_MIN_CLEAR;
   const speedFloor = options.speedFloor ?? 0.8;
-  const curveRadius = options.curveRadius ?? droneCurveRadius;
   const camera = new PerspectiveCamera(FOV, 1, 0.02, 3000);
   const s: DronePose = { x: GROUND_W / 2, y: 40, z: GROUND_H / 2, yaw: 0, pitch: -35 * DEG };
-  let enabled = !options.idle;
+  let enabled = true;
   let focus = 40;
   let altitude = 40;
 
@@ -153,24 +141,19 @@ export function createDroneRig(
     const ground = Math.max(0, options.groundY(s.x, s.z));
     s.y = Math.min(maxY, Math.max(ground + minClear, s.y));
     altitude = s.y - ground;
-    const radius = curveRadius(altitude);
-    if (enabled) {
-      curvatureUniforms.uCurveCenter.value.set(s.x, s.z);
-      curvatureUniforms.uCurveRadius.value = radius;
-    }
+    curvatureUniforms.uCurveCenter.value.set(s.x, s.z);
+    curvatureUniforms.uCurveRadius.value = droneCurveRadius(altitude);
 
     const [dx, dy, dz] = lookVector(s.yaw, s.pitch);
     dir.set(dx, dy, dz);
     camera.position.set(s.x, s.y, s.z);
     camera.lookAt(tmp.copy(camera.position).add(dir));
-    // A tight depth range: it ends just past the horizon, so an ordinary depth
-    // buffer resolves shorelines (and hidden pixels are rejected early).
-    camera.near = Math.max(minClear * 0.12, Math.min(altitude * 0.1, 0.02 + altitude * 0.06));
-    camera.far = horizonReach(s.y, radius, options.peaks) * 1.15 + s.y;
+    camera.near = Math.max(0.01, altitude * 0.01);
+    camera.far = 3000;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
 
-    const t = rayHitBentGround(s.x, s.y, s.z, dx, dy, dz, s.x, s.z, radius, 0);
+    const t = rayHitBentGround(s.x, s.y, s.z, dx, dy, dz, s.x, s.z, curvatureUniforms.uCurveRadius.value, 0);
     focus = t === null ? altitude * 4 + 5 : Math.min(t, altitude * 12 + 5);
     onChange();
   }

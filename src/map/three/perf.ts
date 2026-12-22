@@ -41,8 +41,7 @@ export interface PerfHost {
   year(): number;
   setYear(year: number): void;
   pause(): void;
-  /** Resolves once the city is built and on screen. */
-  enterCity(view: string): Promise<void>;
+  enterCity(view: string): void;
   leaveCity(): void;
 }
 
@@ -280,7 +279,7 @@ export function createPerfMonitor(host: PerfHost, mode: Exclude<PerfMode, 'off'>
       host.world.setTour(false);
 
       status('city view');
-      await host.enterCity(BENCH_CITY_VIEW);
+      host.enterCity(BENCH_CITY_VIEW);
       await waitFrames(WARMUP_FRAMES * 2);
       views.push(sample(`city:${BENCH_CITY_VIEW}`, await record(MEASURE_FRAMES)));
       sweeps.push(await sweep('timeline-sweep:city'));

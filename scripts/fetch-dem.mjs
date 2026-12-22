@@ -1,7 +1,7 @@
 /**
  * One-time fetch: download AWS Terrain Tiles (Terrarium encoding) covering the
  * map bbox, composite them into a single web-mercator mosaic, and write the
- * committed asset consumed by build-world.mjs. Like coastline-50m.json,
+ * committed asset consumed by build-world-textures.mjs. Like coastline-50m.json,
  * the output is committed so the bake step never needs the network; rerun only
  * to change the bbox or zoom.
  *

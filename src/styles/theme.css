@@ -972,21 +972,3 @@ button {
     opacity: 0;
   }
 }
-
-/* Phones: the title gives way so the language button stays whole. */
-@media (max-width: 460px) {
-  .app-header {
-    gap: 8px;
-  }
-
-  .app-header-brand {
-    flex-shrink: 1;
-    min-width: 0;
-    gap: 9px;
-  }
-
-  .app-title {
-    font-size: 12px;
-    letter-spacing: 0.06em;
-  }
-}

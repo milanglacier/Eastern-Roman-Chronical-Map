@@ -15,7 +15,7 @@ npm run build      # static production build (dist/)
 
 URL options:
 
-- `?quality=ultra|high|medium|low` forces a quality tier.
+- `?quality=high|medium|low` forces a quality tier.
 - `?perf` shows a performance overlay (GPU, render size, frame and GPU times,
   stalls); `?perf=bench` also runs a fixed benchmark. Both work on the live site.
 
@@ -29,22 +29,24 @@ Chrome is found via `$CHROME_PATH` or the usual install locations. See
 `terrain-3d-spec.md` (`perf.ts`) and the performance plan in
 `.plans/active/render-performance/`.
 
-(Earlier looks were tried and removed. See the history in `art-direction.md`.)
+(Earlier looks, a painted diorama and a Game-of-Thrones-style clockwork model, were
+tried and removed. See `art-direction.md`.)
 
 ## How it works
 
-- **World:** a Three.js scene (`src/map/three/`) drawn on the GPU from a few baked
-  fields (heights, shores, rivers, climate) and bent over a curved horizon, under a
-  physical sky. See `terrain-3d-spec.md` for the pipeline and `art-direction.md` for
-  the look. There are no image assets.
-- **The city view:** a separate scene (`src/map/three/city/`): the city's hills and
-  shore from a z13 elevation crop (`npm run city:build`), its walls, landmarks and
-  houses built in code from the dated plan.
+- **World:** a Three.js scene (`src/map/three/`) built on a real DEM heightmap,
+  sculpted and bent over a curved horizon, and drawn in parchment, ink and
+  watercolour. See `terrain-3d-spec.md` for the pipeline and `art-direction.md` for
+  the look.
+- **The city view:** a separate scene (`src/map/three/chronicle/city/`). The coast
+  comes from a z13 elevation crop (`npm run city:build`). The mosaic is a shader
+  over canvas drawings, and the landmarks, walls and houses are pop-up cards drawn
+  procedurally on a canvas; there are no image assets.
 - **Eras:** `src/data/moods.json` sets the light, sky, haze and colour grade per
   year, from dawn in 330 to night in 1453.
 - **Territory:** a hand-authored GeoJSON MultiPolygon per snapshot, rasterized to a
-  distance field: the world outside is slightly greyer, and the frontier is a line of
-  gold.
+  land-clipped mask and drawn as an imperial-purple glaze with a purple-and-gold
+  frontier line.
 - **UI:** React (header, timeline, event panel, legend, markers) over the canvas;
   zustand for the shared state.
 
@@ -57,8 +59,7 @@ All historical content is data, validated by zod schemas and tests:
 | Events | `src/data/events/era*.json` | bilingual title/summary/detail, category, `[lon, lat]`, importance |
 | Era snapshots | `src/data/snapshots.json` | year + bilingual label/note, sorted by year |
 | Borders | `src/data/territories/<year>.json` | GeoJSON MultiPolygon; may extend over sea (only land is tinted) |
-| Cities | `src/data/cities.json` | name, `[lon, lat]`, visible year range, rank; optional founding year and landmark |
-| Sea lanes | `src/data/sea-lanes.json` | dated routes the ships sail; the tests check that they stay on open water |
+| Cities | `src/data/cities.json` | name, `[lon, lat]`, visible year range, rank |
 | Constantinople's city view | `src/data/cities/constantinople.json` | structures with dated stages, harbours, cisterns, roads, built-up areas, labels, ships |
 | Era light | `src/data/moods.json` | per-year sky, light, haze and grade keyframes |
 | Terrain | `scripts/assets/terrain-config.json` | straits, rivers, regions; then `npm run world:build` |
@@ -68,13 +69,13 @@ add a snapshot, add a row to `snapshots.json` **and** a matching
 `territories/<year>.json`; the tests check that they pair up. Coordinates must lie
 within the map bbox: lon **−12…60**, lat **24…59**.
 
-## Regenerating the world
+## Regenerating the world textures
 
-`public/terrain/*` and `public/city/*` are baked. Don't edit it by hand:
+`public/terrain/*` is baked. Don't edit it by hand:
 
 ```bash
 npm run world:build       # deterministic, offline (the DEM mosaic is committed); also runs city:build
-npm run city:build        # only the city view's ground (public/city/<id>/)
+npm run city:build        # only the city view's coast and hills (public/city/<id>/)
 npm run world:fetch-dem   # only if the bbox or zoom changes
 ```
 
